@@ -68,7 +68,7 @@ export function SettingsButton() {
                 <Trans>Local mode</Trans>
               </div>
               <div className="text-xs text-white/80 mt-0.5">
-                Privacy-focused AI
+                <Trans>Privacy-focused AI</Trans>
               </div>
             </div>
           </div>

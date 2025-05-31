@@ -38,6 +38,8 @@
     "@hypr/ui": "workspace:^",
     "@hypr/utils": "workspace:^",
     "@lingui/core": "^5.3.1",
+    "@lingui/detect-locale": "^5.3.1",
+    "@lingui/macro": "^5.3.1",
     "@lingui/react": "^5.3.1",
     "@mux/mux-player-react": "^3.4.0",
     "@mux/mux-video": "^0.25.2",

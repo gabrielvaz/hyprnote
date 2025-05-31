@@ -13,6 +13,8 @@ export default defineConfig(async () => ({
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
+      "@hypr/ui": path.resolve(__dirname, "../../packages/ui/src"),
+      // You might need to add other @hypr packages if similar issues arise
     },
   },
   publicDir: "",

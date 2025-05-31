@@ -1,8 +1,9 @@
-import "@hypr/ui/globals.css";
+import "@hypr/ui/styles/globals.css";
 import "./styles/globals.css";
 
 import { i18n } from "@lingui/core";
 import { I18nProvider } from "@lingui/react";
+import { detect, fromNavigator, fromStorage } from "@lingui/detect-locale";
 import { QueryClient, QueryClientProvider, useQueries, useQueryClient } from "@tanstack/react-query";
 import { CatchBoundary, createRouter, ErrorComponent, RouterProvider } from "@tanstack/react-router";
 import { useEffect } from "react";
@@ -20,19 +21,43 @@ import { broadcastQueryClient } from "./utils";
 
 import { messages as enMessages } from "./locales/en/messages";
 import { messages as koMessages } from "./locales/ko/messages";
+import { messages as ptBrMessages } from "./locales/pt-BR/messages";
 
 import { routeTree } from "./routeTree.gen";
 
 import * as Sentry from "@sentry/react";
 import { defaultOptions } from "tauri-plugin-sentry-api";
 
+const supportedLocales = { en: "English", "pt-BR": "Português (Brasil)", ko: "Korean" };
+const defaultLocale = "en";
+
 i18n.load({
   en: enMessages,
   ko: koMessages,
+  "pt-BR": ptBrMessages,
 });
 
-// TODO: load language from user settings
-i18n.activate("en");
+// Asynchronously load and activate the detected locale
+async function activateLocale() {
+  let detectedLocale = detect(fromStorage("lang"), fromNavigator(), defaultLocale);
+
+  if (!supportedLocales[detectedLocale as keyof typeof supportedLocales]) {
+    console.warn(`Locale ${detectedLocale} not supported, falling back to ${defaultLocale}`);
+    detectedLocale = defaultLocale;
+  }
+
+  try {
+    // No dynamic import needed as messages are already loaded
+    i18n.activate(detectedLocale!);
+  } catch (error) {
+    console.error(`Failed to load locale ${detectedLocale!}, falling back to ${defaultLocale}:`, error);
+    if (i18n.locale !== defaultLocale) { // Check if default is already active
+        i18n.activate(defaultLocale);
+    }
+  }
+}
+
+activateLocale();
 
 const queryClient = new QueryClient({
   defaultOptions: {

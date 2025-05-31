@@ -1,4 +1,4 @@
-import { Trans } from "@lingui/react/macro";
+import { Trans, t } from "@lingui/macro";
 import { useParams } from "@tanstack/react-router";
 import { SquarePenIcon } from "lucide-react";
 
@@ -37,7 +37,7 @@ function ActualButton({ disabled }: { disabled: boolean }) {
           size="icon"
           className="hover:bg-neutral-200"
           onClick={createNewNote}
-          aria-label="New Note"
+          aria-label={t`New Note`}
         >
           <SquarePenIcon className="size-4" />
         </Button>

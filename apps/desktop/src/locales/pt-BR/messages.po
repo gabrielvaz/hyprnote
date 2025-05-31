@@ -1,0 +1,113 @@
+msgid ""
+msgstr ""
+"POT-Creation-Date: 2025-05-15 16:09-0700\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"X-Generator: @lingui/cli\n"
+"Language: pt-BR\n"
+"Project-Id-Version: \n"
+"Report-Msgid-Bugs-To: \n"
+"PO-Revision-Date: \n"
+"Last-Translator: \n"
+"Language-Team: \n"
+"Plural-Forms: \n"
+
+#. js-lingui-explicit-id
+#: src/components/settings/views/general.tsx:274
+msgid "Type jargons (e.g., Blitz Meeting, PaC Squad)"
+msgstr "Digite jargões (ex: Reunião Blitz, Esquadrão PaC)"
+
+#. js-lingui-explicit-id
+#: ../../packages/utils/src/datetime.ts:63
+msgid "Today"
+msgstr "Hoje"
+
+#. js-lingui-explicit-id
+#: ../../packages/utils/src/datetime.ts:65
+#: ../../packages/utils/src/datetime.ts:180
+msgid "Yesterday"
+msgstr "Ontem"
+
+#: src/routes/app.settings.tsx:37
+#: src/routes/app.settings.tsx:89
+msgid "AI"
+msgstr "IA"
+
+#: src/routes/app.settings.tsx:39
+#: src/routes/app.settings.tsx:83
+msgid "Calendar"
+msgstr "Calendário"
+
+#: src/components/settings/components/ai/wer-modal.tsx:126
+msgid "Close"
+msgstr "Fechar"
+
+#: src/routes/app.human.$id.tsx:535
+#: src/components/editor-area/note-header/chips/participants-chip.tsx:399
+msgid "Create"
+msgstr "Criar"
+
+#: src/components/toolbar/buttons/new-note-button.tsx:47
+msgid "Create new note"
+msgstr "Criar nova nota"
+
+#: src/components/settings/views/template.tsx:86
+#: src/components/settings/views/team.tsx:165
+#: src/components/left-sidebar/notes-list.tsx:322
+msgid "Delete"
+msgstr "Excluir"
+
+#: src/routes/app.settings.tsx:33
+#: src/routes/app.settings.tsx:81
+msgid "General"
+msgstr "Geral"
+
+#: src/components/settings/views/general.tsx:226
+msgid "Language"
+msgstr "Idioma"
+
+#: src/routes/app.index.tsx:13
+msgid "New note"
+msgstr "Nova nota"
+
+#: src/routes/app.settings.tsx:41
+#: src/routes/app.settings.tsx:85
+msgid "Notifications"
+msgstr "Notificações"
+
+#: src/components/editor-area/note-header/listen-button.tsx:269
+msgid "Pause"
+msgstr "Pausar"
+
+#: src/routes/app.settings.tsx:35
+msgid "Profile"
+msgstr "Perfil"
+
+#: src/components/editor-area/note-header/listen-button.tsx:79
+msgid "Resume"
+msgstr "Retomar"
+
+#: src/left-sidebar/top-area/settings-button.tsx:82
+msgid "Settings"
+msgstr "Configurações"
+
+#: src/routes/app.settings.tsx:87
+msgid "Sound"
+msgstr "Som"
+
+#: src/components/editor-area/note-header/listen-button.tsx:126
+msgid "Start recording"
+msgstr "Iniciar gravação"
+
+#: src/components/editor-area/note-header/listen-button.tsx:277
+msgid "Stop"
+msgstr "Parar"
+
+#: src/routes/app.settings.tsx:43
+msgid "Templates"
+msgstr "Modelos"
+
+#: src/components/editor-area/note-header/title-input.tsx:33
+msgid "Untitled"
+msgstr "Sem título"

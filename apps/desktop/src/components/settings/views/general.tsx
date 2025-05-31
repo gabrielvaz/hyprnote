@@ -22,8 +22,8 @@ import { Input } from "@hypr/ui/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@hypr/ui/components/ui/select";
 import { Switch } from "@hypr/ui/components/ui/switch";
 
-type ISO_639_1_CODE = keyof typeof LANGUAGES_ISO_639_1;
-const SUPPORTED_LANGUAGES: ISO_639_1_CODE[] = [
+type SupportedLanguageCode = keyof typeof LANGUAGES_ISO_639_1 | "pt-BR";
+const SUPPORTED_LANGUAGES: SupportedLanguageCode[] = [
   "ar",
   "az",
   "bg",
@@ -52,7 +52,7 @@ const SUPPORTED_LANGUAGES: ISO_639_1_CODE[] = [
   "nl",
   "no",
   "pl",
-  "pt",
+  "pt-BR",
   "ro",
   "ru",
   "sk",
@@ -235,14 +235,19 @@ export default function General() {
                     value={field.value}
                   >
                     <SelectTrigger className="w-[200px]">
-                      <SelectValue placeholder="Select language" />
+                      <SelectValue placeholder={t`Select language`} />
                     </SelectTrigger>
                     <SelectContent className="max-h-64">
-                      {SUPPORTED_LANGUAGES.map((lang) => (
-                        <SelectItem key={lang} value={lang}>
-                          {LANGUAGES_ISO_639_1[lang].name}
-                        </SelectItem>
-                      ))}
+                      {SUPPORTED_LANGUAGES.map((lang: SupportedLanguageCode) => {
+                        const displayName = lang === "pt-BR"
+                          ? "Português (Brasil)"
+                          : LANGUAGES_ISO_639_1[lang as keyof typeof LANGUAGES_ISO_639_1]?.name;
+                        return (
+                          <SelectItem key={lang} value={lang}>
+                            {displayName || lang}
+                          </SelectItem>
+                        );
+                      })}
                     </SelectContent>
                   </Select>
                 </FormControl>
