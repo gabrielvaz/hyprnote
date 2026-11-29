@@ -184,6 +184,8 @@ pub enum NoteEvent {
     OpenFloatingPanel,
     /// The pending-edits banner's "Review memo" / "Review summary".
     OpenReview(Arc<str>),
+    /// Unlocked fork: a summary finished generating, so "summary ready" automations can run.
+    SummaryReady(SessionId),
 }
 
 impl EventEmitter<NoteEvent> for NoteView {}

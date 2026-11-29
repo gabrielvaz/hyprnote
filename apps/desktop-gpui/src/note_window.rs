@@ -108,7 +108,9 @@ impl NoteWindow {
                         this.status = "Close paused; the title was not saved.".into();
                         cx.notify();
                     }
-                    NoteEvent::Request(_) | NoteEvent::OpenTemplates => cx.emit(event.clone()),
+                    NoteEvent::Request(_)
+                    | NoteEvent::OpenTemplates
+                    | NoteEvent::SummaryReady(_) => cx.emit(event.clone()),
                     _ => {}
                 },
             ),

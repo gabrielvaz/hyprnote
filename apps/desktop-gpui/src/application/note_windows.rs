@@ -76,6 +76,18 @@ impl ApplicationView {
                             .update(cx, |view, cx| view.handle_note(&request, cx))
                     })
                 }
+                NoteEvent::SummaryReady(session) => {
+                    let session = session.clone();
+                    this.in_main_window(false, cx, move |this, _, cx| {
+                        this.workspace.update(cx, |view, cx| {
+                            view.run_automations(
+                                crate::workspace::automation_runner::Trigger::NoteEnhanced,
+                                session,
+                                cx,
+                            )
+                        })
+                    })
+                }
                 NoteEvent::OpenTemplates => this.in_main_window(true, cx, |this, _, cx| {
                     this.workspace
                         .update(cx, |view, cx| view.open_route(Route::Templates, false, cx))

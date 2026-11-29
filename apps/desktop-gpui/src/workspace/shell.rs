@@ -351,6 +351,11 @@ impl WorkspaceView {
                 cx.notify();
             }
             NoteEvent::RenameFailed => this.pending = None,
+            NoteEvent::SummaryReady(session) => this.run_automations(
+                super::automation_runner::Trigger::NoteEnhanced,
+                session.clone(),
+                cx,
+            ),
             NoteEvent::Request(request) => this.handle_note(request, cx),
             NoteEvent::OpenTemplates => this.navigate(Navigate::Open(Route::Templates, false), cx),
             NoteEvent::Open(route) => this.open_route(route.clone(), true, cx),

@@ -517,6 +517,7 @@ impl NoteView {
                             .map(|current| current.summary.title.to_string())
                             .unwrap_or_default();
                         crate::meeting::automation::summary_ready(&session, &title, cx);
+                        cx.emit(super::NoteEvent::SummaryReady(session.clone()));
                     }
                     Err(desktop_runtime::ServiceError::Cancelled) => {
                         this.jobs.remove(&session);
