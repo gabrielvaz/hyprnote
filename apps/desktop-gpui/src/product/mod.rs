@@ -395,7 +395,7 @@ impl ProductPane {
     /// `useNotifyPlanRequired`: a six-second warning toast whose Upgrade opens checkout.
     /// Presses within 400 ms of the last one are ignored, like `PlanGate`.
     pub(crate) fn notify_plan_required(&mut self, cx: &mut Context<Self>) {
-        if super::account::UNLOCKED {
+        if account::UNLOCKED {
             return;
         }
         const TOTAL: u64 = 6_000;
