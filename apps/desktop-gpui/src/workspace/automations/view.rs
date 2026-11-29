@@ -110,6 +110,10 @@ pub struct AutomationsView {
     opening: bool,
     targets: HashMap<TargetList, Load<Vec<Choice>>>,
     notion_queries: HashMap<Arc<str>, (Entity<TextInput>, Subscription)>,
+    /// Unlocked fork: whether a Notion token is saved, its input, and a save in flight.
+    notion_token: Option<Load<bool>>,
+    notion_token_input: Option<(Entity<TextInput>, Subscription)>,
+    notion_token_busy: bool,
     filenames: HashMap<Arc<str>, (Entity<TextInput>, Subscription)>,
     sharing: Option<(Entity<ResourceShareDialog>, Subscription)>,
     shared_library: Entity<SharedLibrary>,
@@ -153,6 +157,9 @@ impl AutomationsView {
             opening: false,
             targets: HashMap::new(),
             notion_queries: HashMap::new(),
+            notion_token: None,
+            notion_token_input: None,
+            notion_token_busy: false,
             filenames: HashMap::new(),
             sharing: None,
             shared_library,
@@ -588,17 +595,22 @@ impl AutomationsView {
     }
 
     fn request_targets(&mut self, kind: TargetList, cx: &mut Context<Self>) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
         if self.targets.contains_key(&kind) {
             return;
         }
+        let reply = if let TargetList::NotionDirect(query) = &kind {
+            let query = query.as_ref().map(|query| query.to_string());
+            self.runtime
+                .submit(move |_| async move { crate::workspace::notion_direct::search(query).await })
+        } else {
+            let Some(client) = self.client.clone() else {
+                return;
+            };
+            let request = kind.clone();
+            self.runtime
+                .submit(move |_| async move { client.targets(request).await })
+        };
         self.targets.insert(kind.clone(), Load::Loading);
-        let request = kind.clone();
-        let reply = self
-            .runtime
-            .submit(move |_| async move { client.targets(request).await });
         cx.spawn(async move |this, cx| {
             let result = async { reply?.receive().await }.await;
             let _ = this.update(cx, |this, cx| {
@@ -726,7 +738,7 @@ impl AutomationsView {
         if let Some((input, _)) = self.notion_queries.get(key) {
             return input.clone();
         }
-        let input = cx.new(|cx| TextInput::new("Search pages shared with Anarlog…", cx).inline());
+        let input = cx.new(|cx| TextInput::new("Search pages and databases…", cx).inline());
         let subscription = cx.subscribe(&input, |this, _, event, cx| {
             if matches!(event, InputEvent::Submitted) {
                 cx.notify();
@@ -740,6 +752,19 @@ impl AutomationsView {
 
     /// Submits every visible Notion search (one per selection at most).
     fn search_notion(&mut self, cx: &mut Context<Self>) {
+        if account::UNLOCKED {
+            let queries = self
+                .notion_queries
+                .values()
+                .map(|(input, _)| input.read(cx).buffer.text.trim().to_owned())
+                .collect::<Vec<_>>();
+            for query in queries {
+                let kind = TargetList::NotionDirect((!query.is_empty()).then(|| query.into()));
+                self.targets.remove(&kind);
+                self.request_targets(kind, cx);
+            }
+            return;
+        }
         let Some(Load::Ready(connections)) = &self.connections else {
             return;
         };
@@ -1953,7 +1978,6 @@ impl AutomationsView {
             (_, Some(target)) => target.name.clone().into(),
             (_, None) => empty.into(),
         };
-        let gate = self.gate(integration, name, cx, colors);
         let menu_key: Arc<str> = workflow
             .as_ref()
             .map_or_else(|| STARTER_MENU.into(), |_| step.clone());
@@ -1986,6 +2010,10 @@ impl AutomationsView {
                 }
             }
         };
+        if kind == StepType::Notion && account::UNLOCKED {
+            return self.notion_direct_config(&menu_key, selected, title, value, apply, colors, cx);
+        }
+        let gate = self.gate(integration, name, cx, colors);
         let control = match gate {
             // Notion's gate sits under its row and stretches across the column.
             Err(element) if kind == StepType::Notion => {
@@ -1999,9 +2027,10 @@ impl AutomationsView {
             }
             Err(element) => element,
             Ok(connection) if kind == StepType::Notion => {
+                let connection = connection.id.clone();
                 return self.notion_search(
                     &menu_key,
-                    &connection,
+                    move |query| TargetList::Notion(connection.clone(), query),
                     selected,
                     title,
                     value,
@@ -2088,11 +2117,217 @@ impl AutomationsView {
         config_row(title, value, Some(control), colors)
     }
 
+    /// Unlocked fork: loads whether a Notion integration token is saved.
+    fn request_notion_token(&mut self, cx: &mut Context<Self>) {
+        if self.notion_token.is_some() {
+            return;
+        }
+        self.notion_token = Some(Load::Loading);
+        let reply = self
+            .runtime
+            .submit(|_| async move { crate::workspace::notion_direct::has_token().await });
+        cx.spawn(async move |this, cx| {
+            let result = async { reply?.receive().await }.await;
+            let _ = this.update(cx, |this, cx| {
+                this.notion_token = Some(match result {
+                    Ok(saved) => Load::Ready(saved),
+                    Err(_) => Load::Failed,
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn notion_token_input(&mut self, cx: &mut Context<Self>) -> Entity<TextInput> {
+        if let Some((input, _)) = &self.notion_token_input {
+            return input.clone();
+        }
+        let input = cx.new(|cx| TextInput::new("ntn_…", cx).inline().secret());
+        let subscription = cx.subscribe(&input, |this, _, event, cx| {
+            if matches!(event, InputEvent::Submitted) {
+                this.save_notion_token(cx);
+            }
+        });
+        self.notion_token_input = Some((input.clone(), subscription));
+        input
+    }
+
+    /// Checks the pasted token with Notion and saves it in the Keychain.
+    fn save_notion_token(&mut self, cx: &mut Context<Self>) {
+        let Some((input, _)) = &self.notion_token_input else {
+            return;
+        };
+        let token = input.read(cx).buffer.text.trim().to_owned();
+        if token.is_empty() || self.notion_token_busy {
+            return;
+        }
+        self.notion_token_busy = true;
+        cx.notify();
+        let reply = self.runtime.submit(move |_| async move {
+            crate::workspace::notion_direct::save_token(token).await
+        });
+        cx.spawn(async move |this, cx| {
+            let result = async { reply?.receive().await }.await;
+            let _ = this.update(cx, |this, cx| {
+                this.notion_token_busy = false;
+                match result {
+                    Ok(()) => {
+                        this.notion_token = Some(Load::Ready(true));
+                        this.notion_token_input = None;
+                        this.targets
+                            .retain(|kind, _| !matches!(kind, TargetList::NotionDirect(_)));
+                        this.toast(Tone::Success, "Notion connected", cx);
+                        this.search_notion(cx);
+                    }
+                    Err(error) => this.toast(Tone::Error, error.to_string(), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn remove_notion_token(&mut self, cx: &mut Context<Self>) {
+        if self.notion_token_busy {
+            return;
+        }
+        self.notion_token_busy = true;
+        let reply = self
+            .runtime
+            .submit(|_| async move { crate::workspace::notion_direct::remove_token().await });
+        cx.spawn(async move |this, cx| {
+            let result = async { reply?.receive().await }.await;
+            let _ = this.update(cx, |this, cx| {
+                this.notion_token_busy = false;
+                match result {
+                    Ok(()) => {
+                        this.notion_token = Some(Load::Ready(false));
+                        this.targets
+                            .retain(|kind, _| !matches!(kind, TargetList::NotionDirect(_)));
+                    }
+                    Err(error) => this.toast(Tone::Error, error.to_string(), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Unlocked fork: the Notion step's setup. Without a token it asks for one; with a token
+    /// it searches the pages and databases shared with the user's integration.
+    #[allow(clippy::too_many_arguments)]
+    fn notion_direct_config(
+        &mut self,
+        key: &Arc<str>,
+        selected: Option<&Target>,
+        title: &'static str,
+        value: SharedString,
+        apply: impl Fn(&mut Self, Target, &mut Context<Self>) + 'static,
+        colors: Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.request_notion_token(cx);
+        let note = |text: &'static str| {
+            div()
+                .text_xs()
+                .line_height(px(16.))
+                .text_color(colors.muted_foreground)
+                .child(text)
+        };
+        match self.notion_token {
+            Some(Load::Ready(true)) => {
+                let busy = self.notion_token_busy;
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(self.notion_search(
+                        key,
+                        TargetList::NotionDirect,
+                        selected,
+                        title,
+                        value,
+                        apply,
+                        colors,
+                        cx,
+                    ))
+                    .child(note(
+                        "Each meeting becomes a new Notion page with its notes, summary, action items and full transcript.",
+                    ))
+                    .child(
+                        div().flex().child(
+                            button(
+                                "notion-token-remove",
+                                None,
+                                "Remove Notion token",
+                                Variant::Link,
+                                !busy,
+                                colors,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.remove_notion_token(cx))),
+                        ),
+                    )
+                    .into_any_element()
+            }
+            Some(Load::Ready(false)) | Some(Load::Failed) => {
+                let input = self.notion_token_input(cx);
+                let busy = self.notion_token_busy;
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(config_row(title, value, None, colors))
+                    .child(note(
+                        "Connect your own Notion integration: create an internal integration at notion.so/my-integrations, copy its token and paste it here. Then, in Notion, open the target page or database's ••• menu, choose Connections and add the integration. The token stays in your Keychain.",
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .h(px(32.))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px_3()
+                                    .flex()
+                                    .items_center()
+                                    .border_1()
+                                    .border_color(colors.border)
+                                    .bg(colors.accent.opacity(0.5))
+                                    .text_xs()
+                                    .child(input),
+                            )
+                            .child(
+                                button(
+                                    "notion-token-save",
+                                    busy.then(|| assets::path("LoaderCircleIcon").into()),
+                                    "Save token",
+                                    Variant::Outline,
+                                    !busy,
+                                    colors,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.save_notion_token(cx))),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            Some(Load::Loading) | None => div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(config_row(title, value, None, colors))
+                .child(note("Checking Notion token…"))
+                .into_any_element(),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn notion_search(
         &mut self,
         key: &Arc<str>,
-        connection: &Connection,
+        list: impl Fn(Option<Arc<str>>) -> TargetList,
         selected: Option<&Target>,
         title: &'static str,
         value: SharedString,
@@ -2104,9 +2339,7 @@ impl AutomationsView {
         let query = input.read(cx).buffer.text.trim().to_owned();
         let submitted = self
             .targets
-            .iter()
-            .find(|(kind, _)| matches!(kind, TargetList::Notion(id, q) if id == &connection.id && q.as_deref().unwrap_or("") == query))
-            .map(|(_, load)| load);
+            .get(&list((!query.is_empty()).then(|| query.as_str().into())));
         let fetching = matches!(submitted, Some(Load::Loading));
         let pages = match submitted {
             Some(Load::Ready(pages)) => Some(pages.clone()),
@@ -2189,7 +2422,11 @@ impl AutomationsView {
                                 .text_xs()
                                 .line_height(px(16.))
                                 .text_color(colors.muted_foreground)
-                                .child("No pages found. Share the page with the Anarlog integration in Notion first."),
+                                .child(if account::UNLOCKED {
+                                    "Nothing found. In Notion, open the page's ••• menu, choose Connections and add your integration."
+                                } else {
+                                    "No pages found. Share the page with the Anarlog integration in Notion first."
+                                }),
                         ),
                         None => view,
                     }),

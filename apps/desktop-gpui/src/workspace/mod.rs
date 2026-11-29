@@ -1,5 +1,6 @@
 pub mod assets;
 pub mod automation_runner;
+pub mod notion_direct;
 pub mod automations;
 pub mod calendar;
 pub mod calendar_accounts;

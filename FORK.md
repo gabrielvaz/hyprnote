@@ -11,8 +11,8 @@ on your device, so the lock was only a client-side check:
 
 - Dictation (system-wide shortcut, using your on-device transcription model)
 - Dictionary (custom terms)
-- Automations (creating, saving and enabling them; steps that call hosted services such as Notion
-  or Slack still need Anarlog's servers)
+- Automations (creating, saving and enabling them; Markdown export and Notion work locally, see
+  below; Slack, Linear and Google Drive steps still need Anarlog's servers)
 - Custom summary templates (create, duplicate, edit sections)
 - Auto-start and auto-join for scheduled meetings
 - Playback speed
@@ -29,13 +29,29 @@ on your device, so the lock was only a client-side check:
 - "Get Pro" in the summary setup card, greyed-out cloud calendar teasers, and share buttons that
   only lead to a sign-in prompt
 
+**Notion automations use your own Notion integration.** The "Notion update" step and the
+"Update project notes in Notion" starter call Notion's API directly with an internal integration
+token you paste in Automations (kept in the macOS Keychain), with no Anarlog account. Each meeting
+becomes a new page under the chosen page, or a new row in the chosen database (its title property,
+and its first date property when there is one), with the notes, summary, action items and the
+full transcript. Setup:
+
+1. Create an internal integration at <https://www.notion.so/my-integrations> and copy its token.
+2. In Notion, open the target page or database, choose ••• → Connections and add the integration.
+3. In Anarlog, open Automations, add a Notion step (or open the Notion starter), paste the token,
+   search for the page or database and pick it.
+
+The step runs when its trigger fires (the starter runs after the summary is generated; a custom
+automation can also run when the meeting ends). Meeting content goes from your Mac straight to
+Notion.
+
 **Automatic updates are off.** The official feed would replace this build with the upstream one.
 
 ## What does not change
 
 Features that need Anarlog's hosted services keep upstream's code paths: hosted transcription and
 "Anarlog AI" models, Cloud Sync, Teams, sharing, web search in chat, Google/Outlook calendars and
-other hosted integrations. Nothing here bypasses a server-side check.
+the Slack, Linear and Google Drive automation steps. Nothing here bypasses a server-side check.
 
 The release builds are local-only. They are compiled without upstream's Supabase, PostHog and
 Sentry configuration, so Anarlog Cloud sign-in is unavailable and analytics and crash reporting are

@@ -207,6 +207,9 @@ impl AutomationClient {
                 "items",
                 "name",
             ),
+            TargetList::NotionDirect(query) => {
+                return super::notion_direct::search(query.map(|query| query.to_string())).await;
+            }
             TargetList::Notion(connection, query) => (
                 self.request(
                     Method::POST,
@@ -266,6 +269,8 @@ pub enum TargetList {
     Linear(Arc<str>),
     /// A connection and the submitted search, if any.
     Notion(Arc<str>, Option<Arc<str>>),
+    /// Unlocked fork: a search with the user's own Notion token.
+    NotionDirect(Option<Arc<str>>),
 }
 
 /// Runs one workflow for the note. Orchestration and destination requests run on the service
@@ -341,7 +346,12 @@ pub fn run(
             )
         };
         let mut results = Vec::new();
-        if client.is_none() && steps.iter().any(|step| step["type"] != "markdown_export") {
+        // Unlocked fork: the Notion step uses the user's own token and needs no sign-in.
+        let local = |step: &Value| {
+            step["type"] == "markdown_export"
+                || (crate::product::account::UNLOCKED && step["type"] == "notion_update")
+        };
+        if client.is_none() && steps.iter().any(|step| !local(step)) {
             record("error", "Sign in to run this automation".into(), false).await?;
             return Err(failure("Sign in to run this automation"));
         }
@@ -475,6 +485,16 @@ async fn execute_step(
             None => Ok(()),
         }
     };
+    // Unlocked fork: deliver straight to Notion with the user's integration token.
+    if kind == "notion_update" && crate::product::account::UNLOCKED {
+        let target = step["target"]["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| failure("Choose a Notion page or database"))?;
+        super::notion_direct::prepare(target).await?;
+        reserve.await?;
+        return super::notion_direct::deliver(target, export).await;
+    }
     let client = client.ok_or_else(|| failure("Sign in to run this automation"))?;
     let target = step["target"]["id"]
         .as_str()
