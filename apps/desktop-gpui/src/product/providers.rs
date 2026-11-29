@@ -750,7 +750,7 @@ impl ProviderView {
                 .iter()
                 .map(|id| {
                     let disabled_reason = if *id == "cloud" && !super::account::is_paid(cx) {
-                        Some(SharedString::from("Upgrade to use"))
+                        Some(SharedString::from("Hosted by Anarlog"))
                     } else if is_local_stt_provider(self.kind, provider)
                         && !self.is_local_model_installed(id)
                     {
@@ -985,7 +985,7 @@ impl ProviderView {
                             let enabled = !locked && unavailable.is_none() && !needs_download;
                             let id = info.id;
                             let note: Option<String> = if locked {
-                                Some("Upgrade to Pro to use this provider.".into())
+                                Some("Hosted by Anarlog; use a local model or your own key.".into())
                             } else if info.subscription {
                                 None
                             } else if let Some(reason) = unavailable {

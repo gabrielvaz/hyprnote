@@ -745,11 +745,13 @@ impl FoldersView {
                             .flex()
                             .items_center()
                             .gap(px(2.))
-                            .child(list::share_button("folder-share", colors).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.share(cx);
-                                }),
-                            ))
+                            .when(crate::product::account::show_sharing(cx), |row| {
+                                row.child(list::share_button("folder-share", colors).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.share(cx);
+                                    }),
+                                ))
+                            })
                             .child(
                                 ghost_icon_button("folder-actions", "MoreHorizontalIcon", colors)
                                     .when(self.actions_open, |button| button.bg(colors.muted))

@@ -752,11 +752,11 @@ impl NoteView {
                     .child(
                         div()
                             .id("summary-setup-description")
-                            .a11y_text("Start a Pro trial or add your own LLM API key to generate a summary from this transcript.")
+                            .a11y_text("Choose a local model or add your own LLM API key to generate a summary from this transcript.")
                             .text_sm()
                             .line_height(px(22.75))
                             .text_color(colors.muted_foreground)
-                            .child("Start a Pro trial or add your own LLM API key to generate a summary from this transcript."),
+                            .child("Choose a local model or add your own LLM API key to generate a summary from this transcript."),
                     ),
             )
             .child(
@@ -765,14 +765,7 @@ impl NoteView {
                     .items_center()
                     .gap_2()
                     .child(
-                        button("summary-get-pro", "Get Pro", true, false, colors)
-                            .shadow_none()
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(WorkspaceEvent::Product(ProductRoute::Billing))
-                            })),
-                    )
-                    .child(
-                        button("summary-api-key", "Add API key", false, false, colors)
+                        button("summary-api-key", "Set up model", true, false, colors)
                             .shadow_none()
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.emit(WorkspaceEvent::Product(ProductRoute::Intelligence))

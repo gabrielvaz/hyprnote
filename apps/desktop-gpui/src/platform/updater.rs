@@ -282,6 +282,11 @@ fn arch() -> &'static str {
 /// Builds without a channel have none.
 pub fn config(channel_run: bool) -> Result<UpdateConfig> {
     let none = || ServiceError::Unsupported("This build doesn't update itself.".into());
+    // Unlocked fork: never follow the official update feed, which would replace this build
+    // with the upstream one. Updates come from rebuilding the fork.
+    if !cfg!(test) {
+        return Err(none());
+    }
     let channel = package::channel().ok_or_else(none)?;
     let kind = PackageKind::current()?;
     let feed = feed::feed(

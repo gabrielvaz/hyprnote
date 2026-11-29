@@ -47,7 +47,8 @@ fn personal(account: &Account) -> bool {
 
 /// The dialog to show now and the key that marks it seen.
 pub fn next(account: &Account, now: i64, seen: &BTreeSet<String>) -> Option<(Dialog, String)> {
-    if !personal(account) {
+    // Unlocked fork: no trial, upgrade or referral dialogs.
+    if crate::product::account::UNLOCKED || !personal(account) {
         return None;
     }
     let user = &account.user.as_ref()?.id;

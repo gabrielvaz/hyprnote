@@ -168,7 +168,7 @@ pub const PAGES: &[Page] = &[
             "Click here, then use your dictation shortcut.",
             "Last dictation",
         ],
-        true,
+        false,
     ),
     page_entry(
         "intelligence",
@@ -184,7 +184,7 @@ pub const PAGES: &[Page] = &[
         "Dictionary",
         "product/BookOpen01Icon.svg",
         &["Add names, jargon, or product terms to prefer"],
-        true,
+        false,
     ),
     page_entry(
         "meetings",
@@ -246,7 +246,7 @@ pub const PAGES: &[Page] = &[
         "Automations",
         "workspace/ZapIcon.svg",
         &[],
-        true,
+        false,
     ),
     page_entry(
         "imports",
@@ -329,6 +329,12 @@ pub fn page(id: &str) -> Page {
 }
 
 /// Every whitespace-separated query term must appear in the group, label, or search terms.
+/// Unlocked fork: account, plan, referral and hosted-only (Teams, Cloud Sync) pages are left out of
+/// the settings sidebar and search. They stay in `PAGES` so existing routes still resolve.
+pub fn hidden(page: Page) -> bool {
+    matches!(page.id, "account" | "billing" | "referrals" | "team" | "sync")
+}
+
 pub fn matches(page: Page, query: &str) -> bool {
     let query = query.trim().to_lowercase();
     if query.is_empty() {

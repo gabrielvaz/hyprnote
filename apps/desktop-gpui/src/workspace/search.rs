@@ -101,6 +101,7 @@ pub fn rows(notes: &[Note], recent: &[SessionId], query: &str) -> Vec<Row> {
         .iter()
         .copied()
         .chain([SETTINGS])
+        .filter(|page| !crate::product::navigation::hidden(*page))
         .filter(|page| {
             if empty {
                 page.id == SETTINGS.id || opens_workspace(*page)

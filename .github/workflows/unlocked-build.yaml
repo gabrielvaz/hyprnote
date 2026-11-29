@@ -1,0 +1,101 @@
+# Builds the unlocked fork of the Anarlog desktop app (apps/desktop-gpui) for Apple Silicon.
+# Mirrors upstream's desktop_cd_gpui.yaml macOS lane, without Fastrepl's signing, notarization,
+# telemetry or update-feed secrets. The app is ad-hoc signed.
+name: unlocked-build
+
+on:
+  push:
+    branches: [unlocked]
+    tags: ["unlocked-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: unlocked-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: aarch64-apple-darwin
+      APP_VERSION: "2.0.3"
+      BUNDLE_DIR: apps/desktop-gpui/target/packaging.noindex/aarch64-apple-darwin/release/bundle
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install_desktop_deps
+        with:
+          target: macos
+      - uses: ./.github/actions/rust_install
+        with:
+          platform: macos
+      - working-directory: apps/desktop-gpui
+        run: |
+          rustup toolchain install
+          rustup target add "$TARGET"
+      - run: echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/pnpm_install
+      - run: |
+          TAURI_ENV_TARGET_TRIPLE="$TARGET" cargo xtask prepare-binaries
+          swiftc -O -target arm64-apple-macosx15.0 \
+            -o "apps/desktop/src-tauri/binaries/check-permissions-$TARGET" \
+            plugins/permissions/swift/check-permissions.swift
+      - name: Build
+        working-directory: apps/desktop-gpui
+        env:
+          ANARLOG_CHANNEL: stable
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          VITE_APP_URL: "https://anarlog.so"
+          VITE_API_URL: "https://api.anarlog.so"
+          VITE_APP_VERSION: ${{ env.APP_VERSION }}
+        run: cargo build --locked --release --target "$TARGET"
+      - name: Bundle
+        env:
+          CI: false
+        run: |
+          python3 apps/desktop-gpui/packaging/bundle.py bundle \
+            --channel stable \
+            --target "$TARGET" \
+            --version "$APP_VERSION" \
+            --binary "apps/desktop-gpui/target/$TARGET/release/desktop-gpui" \
+            --bundles app \
+            --no-sign
+      - name: Ad-hoc sign and package
+        run: |
+          set -euo pipefail
+          app=$(find "$BUNDLE_DIR/macos" -maxdepth 1 -name "*.app" -type d -print -quit)
+          test -n "$app"
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          mkdir -p dist
+          name="Anarlog-unlocked_${APP_VERSION}_aarch64"
+          ditto -c -k --keepParent "$app" "dist/$name.zip"
+          staging=$(mktemp -d)
+          cp -R "$app" "$staging/"
+          ln -s /Applications "$staging/Applications"
+          hdiutil create -volname "Anarlog unlocked" -srcfolder "$staging" -ov -format UDZO "dist/$name.dmg"
+          (cd dist && shasum -a 256 *.zip *.dmg > SHA256SUMS.txt)
+          ls -la dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: anarlog-unlocked-macos-silicon
+          path: dist/*
+          if-no-files-found: error
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/unlocked-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Anarlog unlocked $APP_VERSION" \
+            --notes-file FORK.md

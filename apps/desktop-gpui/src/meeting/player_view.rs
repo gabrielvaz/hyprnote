@@ -241,7 +241,7 @@ fn bars(peaks: &[[f32; 2]], width: f32) -> Vec<[f32; 2]> {
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Shipping offers playback speeds only on paid plans.
-        let pro = account::is_pro(cx);
+        let pro = account::local_features(cx);
         let colors = theme(window);
         let row = div()
             .relative()

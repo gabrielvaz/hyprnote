@@ -247,6 +247,21 @@ pub fn current(cx: &App) -> Account {
     cx.try_global::<Account>().cloned().unwrap_or_default()
 }
 
+/// Unlocked fork: features that run on this device are never gated by a plan, and nothing asks
+/// the user to sign in or upgrade. Hosted features keep their own checks.
+pub const UNLOCKED: bool = true;
+
+/// Sharing is hosted; the unlocked fork hides its entry points until the user signs in, so they
+/// don't open sign-in prompts.
+pub fn show_sharing(cx: &App) -> bool {
+    !UNLOCKED || current(cx).signed_in()
+}
+
+/// Gate for local features that upstream reserves for Pro.
+pub fn local_features(_cx: &App) -> bool {
+    UNLOCKED
+}
+
 pub fn is_pro(cx: &App) -> bool {
     cx.try_global::<Account>()
         .is_some_and(|account| account.is_pro(now()))
@@ -271,6 +286,9 @@ pub fn locked(page: &str, requires_pro: bool, account: &Account) -> bool {
 
 /// `useNotifyPlanRequired("pro")`: a warning toast whose Upgrade opens checkout.
 pub fn notify_plan_required(cx: &mut App) {
+    if UNLOCKED {
+        return;
+    }
     use crate::application::toasts;
     toasts::show(
         toasts::Toast::warning("This requires Anarlog Pro")

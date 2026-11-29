@@ -395,6 +395,9 @@ impl ProductPane {
     /// `useNotifyPlanRequired`: a six-second warning toast whose Upgrade opens checkout.
     /// Presses within 400 ms of the last one are ignored, like `PlanGate`.
     pub(crate) fn notify_plan_required(&mut self, cx: &mut Context<Self>) {
+        if super::account::UNLOCKED {
+            return;
+        }
         const TOTAL: u64 = 6_000;
         const TICK: u64 = 100;
         let now = std::time::Instant::now();
@@ -525,7 +528,7 @@ impl ProductPane {
         for page in navigation::PAGES
             .iter()
             .copied()
-            .filter(|page| navigation::matches(*page, &query))
+            .filter(|page| !navigation::hidden(*page) && navigation::matches(*page, &query))
         {
             match groups.last_mut() {
                 Some((group, pages)) if *group == page.group => pages.push(page),

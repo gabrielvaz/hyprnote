@@ -271,7 +271,9 @@ impl CloudServices {
             let Ok(account) = this.account().await else {
                 return;
             };
-            let start = account.trial_eligible
+            // Unlocked fork: never start a Pro trial on the user's behalf.
+            let start = !crate::product::account::UNLOCKED
+                && account.trial_eligible
                 && expected
                     .as_deref()
                     .is_some_and(|id| claim_trial_start(id, true));

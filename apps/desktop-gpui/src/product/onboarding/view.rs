@@ -686,7 +686,9 @@ impl OnboardingView {
         }
         match connect_action(self.state.signed_in, self.state.calendar_opening.is_some()) {
             ConnectAction::SignIn => {
-                self.go_to(Step::Login, cx);
+                if !crate::product::account::UNLOCKED {
+                    self.go_to(Step::Login, cx);
+                }
                 self.sign_in(cx);
             }
             ConnectAction::Ignore => {}

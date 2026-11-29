@@ -71,8 +71,13 @@ pub enum Step {
     Final,
 }
 
-/// `config.tsx`: only macOS asks for permissions up front.
+/// `config.tsx`: only macOS asks for permissions up front. The unlocked fork drops the
+/// "Create account" step, which pushes sign-in and a Pro trial.
 pub fn steps(macos: bool) -> &'static [Step] {
+    const UNLOCKED_MACOS: &[Step] = &[Step::Permissions, Step::Calendar, Step::Imports, Step::Final];
+    if crate::product::account::UNLOCKED {
+        return if macos { UNLOCKED_MACOS } else { &UNLOCKED_MACOS[1..] };
+    }
     const MACOS: &[Step] = &[
         Step::Permissions,
         Step::Login,

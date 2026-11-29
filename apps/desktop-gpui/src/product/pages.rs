@@ -783,7 +783,7 @@ impl PreferencesView {
             ("typewriter-key", "Typewriter Key"),
             ("walnut", "Walnut"),
         ];
-        let pro = super::account::is_pro(cx);
+        let pro = super::account::local_features(cx);
         let stored = self.text("app_icon");
         let default = crate::platform::system_settings::DEFAULT_ICON;
         fn resolve(value: &'static str) -> &'static str {
@@ -1434,7 +1434,7 @@ impl PreferencesView {
     /// `audio-settings.tsx`.
     pub(super) fn meetings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme(window);
-        let pro = super::account::is_pro(cx);
+        let pro = super::account::local_features(cx);
         let macos = cfg!(target_os = "macos");
         let windows = cfg!(target_os = "windows");
         let share = self.text("default_meeting_share_access");
@@ -1665,9 +1665,9 @@ impl PreferencesView {
         setting_row(
             "Primary recording device",
             if !account.signed_in() {
-                Some("Sign in to choose a primary recording device.".into())
+                Some("Needs Anarlog Cloud across devices.".into())
             } else if !pro {
-                Some("Anarlog Pro coordinates recording across your devices.".into())
+                Some("Needs Anarlog Cloud across devices.".into())
             } else {
                 None
             },
@@ -1747,7 +1747,7 @@ impl PreferencesView {
     /// `settings/dictation.tsx` and `dictation-shortcut.tsx`.
     pub(super) fn dictation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme(window);
-        let pro = super::account::is_pro(cx);
+        let pro = super::account::local_features(cx);
         let keys = super::dictation_shortcut::labels(&self.text("dictation_shortcut"));
         let chip = |label: String| {
             div()
@@ -2051,10 +2051,10 @@ impl PreferencesView {
         let colors = theme(window);
         let terms = stored_terms(&self.text("personalization_dictionary_terms"));
         let enabled =
-            super::account::is_pro(cx) && self.writable("personalization_dictionary_terms");
+            super::account::local_features(cx) && self.writable("personalization_dictionary_terms");
         page("Dictionary", 32.)
             .child(plan_gate(
-                super::account::is_pro(cx),
+                super::account::local_features(cx),
                 div()
                     .flex()
                     .flex_col()

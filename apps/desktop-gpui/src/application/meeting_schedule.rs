@@ -158,7 +158,7 @@ impl ApplicationView {
     }
 
     fn auto_start_enabled(&self, cx: &Context<Self>) -> bool {
-        crate::product::account::is_pro(cx)
+        crate::product::account::local_features(cx)
             && self.schedule.flag("auto_start_scheduled_meetings", true)
     }
 

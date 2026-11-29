@@ -434,6 +434,9 @@ impl TemplatesView {
 
     /// `useNotifyPlanRequired`: a six-second warning toast with Upgrade.
     fn notify_pro(&mut self, cx: &mut Context<Self>) {
+        if account::UNLOCKED {
+            return;
+        }
         const TOTAL: u64 = 6_000;
         const TICK: u64 = 100;
         self.notices += 1;
@@ -501,7 +504,7 @@ impl TemplatesView {
     }
 
     fn create(&mut self, cx: &mut Context<Self>) {
-        if !account::is_pro(cx) {
+        if !account::local_features(cx) {
             self.notify_pro(cx);
             return;
         }
@@ -526,7 +529,7 @@ impl TemplatesView {
     fn duplicate(&mut self, id: Arc<str>, cx: &mut Context<Self>) {
         self.menu = None;
         self.context = None;
-        if !account::is_pro(cx) {
+        if !account::local_features(cx) {
             self.notify_pro(cx);
             return;
         }
@@ -610,7 +613,7 @@ impl TemplatesView {
     }
 
     fn save_auto_format(&mut self, source: String, cx: &mut Context<Self>) {
-        if !account::is_pro(cx) {
+        if !account::local_features(cx) {
             self.notify_pro(cx);
             return;
         }
@@ -1096,7 +1099,7 @@ impl TemplatesView {
         let is_default = self.library.default_id == id;
         let pinned = template.pinned;
         let rose: gpui::Hsla = rgb(0xf43f5e).into();
-        let sections_editable = account::is_pro(cx) && template.warnings.is_empty();
+        let sections_editable = account::local_features(cx) && template.warnings.is_empty();
         let actions_open = self.menu == Some(Menu::Actions);
         let (default_id, favorite_id) = (id.clone(), id.clone());
         div()
@@ -1157,11 +1160,13 @@ impl TemplatesView {
                         div()
                             .flex()
                             .items_center()
-                            .child(list::share_button("template-share", colors).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.share(cx);
-                                }),
-                            ))
+                            .when(crate::product::account::show_sharing(cx), |row| {
+                                row.child(list::share_button("template-share", colors).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.share(cx);
+                                    }),
+                                ))
+                            })
                             .child(
                                 Self::header_button(
                                     "template-default",
@@ -1284,7 +1289,7 @@ impl TemplatesView {
 
     /// `PlanGate`: without Pro the content is dimmed and every pointer press explains why.
     fn gate(&self, content: gpui::Div, cx: &mut Context<Self>) -> AnyElement {
-        if account::is_pro(cx) {
+        if account::local_features(cx) {
             return content.into_any_element();
         }
         content
@@ -1853,7 +1858,7 @@ impl TemplatesView {
                                             .cursor_pointer()
                                             .hover(|style| style.bg(colors.accent))
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                if !account::is_pro(cx) {
+                                                if !account::local_features(cx) {
                                                     this.notify_pro(cx);
                                                 }
                                             }))

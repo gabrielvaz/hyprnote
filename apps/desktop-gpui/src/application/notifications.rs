@@ -280,7 +280,9 @@ fn registry(inputs: &Inputs) -> Vec<Notice> {
     if let Some(update) = update_notice(inputs.update, inputs.installing).filter(|_| !inputs.live) {
         notices.push(update);
     }
-    if signed_out {
+    // Unlocked fork: no sign-in or upgrade promotions.
+    let promote = signed_out && !crate::product::account::UNLOCKED;
+    if promote {
         notices.push(Notice {
             dismissal: "auth-promotion".into(),
             action: Some(("Sign in", Act::SignIn)),
@@ -308,7 +310,7 @@ fn registry(inputs: &Inputs) -> Vec<Notice> {
             ..Notice::new("missing-llm", "Language model needed", Lifecycle::Condition)
         });
     }
-    if signed_out && has_llm && has_stt && !pro_stt && !pro_llm {
+    if promote && has_llm && has_stt && !pro_stt && !pro_llm {
         notices.push(Notice {
             dismissal: "auth-promotion".into(),
             action: Some(("Upgrade", Act::SignIn)),

@@ -1,3 +1,5 @@
+> **Unlocked fork.** This is an unofficial fork of [fastrepl/anarlog](https://github.com/fastrepl/anarlog) with local Pro-gated features unlocked, upgrade and sign-in nags removed, and automatic updates off. Read [FORK.md](FORK.md) for exactly what changes and how to install it. Not affiliated with Fastrepl.
+
 > **Note:** The team is now building **[char](https://char.com)**. The **anarlog** community application remains open-source, MIT-licensed, and maintained as the local-first meeting notetaker in this repo. Source-visible enterprise components are commercially licensed.
 
 <div align="center">

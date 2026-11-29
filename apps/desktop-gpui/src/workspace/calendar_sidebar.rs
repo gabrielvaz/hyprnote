@@ -892,6 +892,13 @@ impl CalendarSidebar {
             let groups = groups(provider, &self.calendars);
             return content.child(self.selection(provider, groups, &[], colors, cx));
         }
+        // Unlocked fork: cloud calendars need Anarlog's hosted connector; leave out the
+        // greyed-out "Connect" teaser instead of nudging toward sign-in or Pro.
+        if crate::product::account::UNLOCKED
+            && (!self.signed_in || !crate::product::account::is_pro(cx))
+        {
+            return content;
+        }
         let label = format!("Connect {} Calendar", provider.name());
         if !self.signed_in {
             return content.child(
