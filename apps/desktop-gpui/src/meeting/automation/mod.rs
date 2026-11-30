@@ -293,7 +293,12 @@ impl MeetingAutomation {
         match signal {
             Signal::MicStarted(apps) => {
                 let policy = self.prefs().detection();
-                self.detection.mic_started(&apps, &policy, Instant::now());
+                if self.capturing(cx) {
+                    self.detection
+                        .mic_started_while_capturing(&apps, &policy, Instant::now());
+                } else {
+                    self.detection.mic_started(&apps, &policy, Instant::now());
+                }
                 self.schedule_detection(cx);
             }
             Signal::MicStopped(apps) => {
@@ -972,10 +977,17 @@ impl Platform for NativePlatform {
             .ok()
             .map(|path| path.to_string_lossy().into_owned());
         let convert = move |apps: Vec<anlg_detect::InstalledApp>| -> Vec<MicApp> {
-            apps.into_iter()
+            let mut converted: Vec<MicApp> = Vec::new();
+            for app in apps
+                .into_iter()
                 .filter(|app| app.id != own_pid && Some(&app.id) != own_exe.as_ref())
-                .map(|app| MicApp::new(app.id, app.name))
-                .collect()
+                .map(|app| apps::canonical(MicApp::new(app.id, app.name)))
+            {
+                if !converted.iter().any(|known| known.id == app.id) {
+                    converted.push(app);
+                }
+            }
+            converted
         };
         let mut detector = anlg_detect::Detector::default();
         detector.start(anlg_detect::new_callback(move |event| {

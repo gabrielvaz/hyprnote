@@ -301,6 +301,20 @@ impl NativeServices {
                 let models = model_service.clone();
                 let runtime = model_runtime.clone();
                 Box::pin(async move {
+                    // Unlocked fork: a recording's per-minute batch transcription resolves its
+                    // in-process model (Soniqo, Apple Speech) every minute. It is only an
+                    // availability check, so it skips the shared service lane, whose four slots
+                    // chats, summaries and other AI jobs can fill (or whose queue can be full).
+                    if request.batch && request.file.is_none() {
+                        let model = ModelService::resolve(&request.model)?;
+                        if matches!(
+                            model,
+                            anlg_local_model::LocalModel::Soniqo(_)
+                                | anlg_local_model::LocalModel::AppleSpeech(_)
+                        ) {
+                            return models.batch(model, CancellationToken::new()).await;
+                        }
+                    }
                     runtime
                         .service(move |services| async move {
                             if let Some(path) = request.file {

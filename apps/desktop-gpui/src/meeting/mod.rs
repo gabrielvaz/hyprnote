@@ -1,8 +1,10 @@
 pub mod access;
+pub mod active_speakers;
 pub mod ai;
 pub mod ai_view;
 pub mod automation;
 pub mod capture;
+pub mod companion;
 pub mod config;
 pub mod context;
 pub mod correction;

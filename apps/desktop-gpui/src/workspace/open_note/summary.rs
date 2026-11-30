@@ -315,6 +315,9 @@ pub(super) fn picker_items(library: &Library, query: &str) -> Vec<PickerItem> {
 /// The template picker open under the active summary tab.
 pub(super) struct TemplatePicker {
     pub(super) search: gpui::Entity<TextInput>,
+    /// What had focus when the picker opened (the Summary tab), restored when it closes so
+    /// focus never stays on the dropped search field.
+    return_focus: Option<gpui::FocusHandle>,
     _subscription: gpui::Subscription,
 }
 
@@ -707,18 +710,21 @@ impl NoteView {
 
     pub(super) fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let search = cx.new(|cx| TextInput::new("Search templates...", cx).inline());
-        let subscription = cx.subscribe(&search, |this, _, event, cx| match event {
-            InputEvent::Submitted => {
-                let query = this.picker_query(cx);
-                if let Some(item) = picker_items(&this.templates, &query).into_iter().next() {
-                    this.choose_template(item.id, cx);
+        let subscription =
+            cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
+                InputEvent::Submitted => {
+                    let query = this.picker_query(cx);
+                    if let Some(item) = picker_items(&this.templates, &query).into_iter().next() {
+                        this.choose_template(item.id, window, cx);
+                    }
                 }
-            }
-            _ => cx.notify(),
-        });
+                _ => cx.notify(),
+            });
+        let return_focus = window.focused(cx);
         search.focus_handle(cx).focus(window, cx);
         self.picker = Some(TemplatePicker {
             search,
+            return_focus,
             _subscription: subscription,
         });
         cx.notify();
@@ -731,8 +737,27 @@ impl NoteView {
             .unwrap_or_default()
     }
 
-    fn choose_template(&mut self, template: Option<Arc<str>>, cx: &mut Context<Self>) {
-        self.picker = None;
+    /// Closes the template picker, handing focus back to what had it before (the Summary tab)
+    /// when the picker's search still holds it. Otherwise focus sits on a dropped handle and
+    /// assistive tech (macOS Full Keyboard Access) keeps its cursor on the tab, so the next
+    /// Space presses the tab and reopens the picker.
+    pub(super) fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(picker) = self.picker.take()
+            && picker.search.focus_handle(cx).is_focused(window)
+            && let Some(focus) = picker.return_focus
+        {
+            focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn choose_template(
+        &mut self,
+        template: Option<Arc<str>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_picker(window, cx);
         if let Some(NoteTabTarget(document)) = self.active_summary_document() {
             self.generate_summary(document, Some(template.map(|id| id.to_string())), cx);
         }
@@ -1070,7 +1095,9 @@ impl NoteView {
                 .gap(px(6.))
                 .cursor_pointer()
                 .hover(move |style| style.bg(colors.accent))
-                .on_click(cx.listener(move |this, _, _, cx| this.choose_template(id.clone(), cx)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.choose_template(id.clone(), window, cx)
+                }))
                 .child(item.glyph.render(16.))
                 .child(
                     div()
@@ -1109,8 +1136,9 @@ impl NoteView {
                                     button
                                         .cursor_pointer()
                                         .hover(move |style| style.text_color(colors.foreground))
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                        .on_click(cx.listener(|this, _, window, cx| {
                                             cx.stop_propagation();
+                                            this.close_picker(window, cx);
                                             this.regenerate(cx)
                                         }))
                                 },
@@ -1208,15 +1236,13 @@ impl NoteView {
                 .shadow_lg()
                 .text_color(colors.popover_foreground)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.picker = None;
-                    cx.notify();
-                }))
-                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                // Runs in the capture phase, so a click on a focusable target (the summary
+                // title, an input) still takes focus after it.
+                .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_picker(window, cx)))
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
-                        this.picker = None;
+                        this.close_picker(window, cx);
                         cx.stop_propagation();
-                        cx.notify();
                     }
                 }))
                 .child(

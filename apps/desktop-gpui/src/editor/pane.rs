@@ -403,6 +403,17 @@ impl EditorPane {
         self.focus.focus(window, cx);
     }
 
+    /// Files pasted from the clipboard land at the caret, like a drop there.
+    pub(super) fn paste_files(
+        &mut self,
+        paths: &[std::path::PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.drop_cursor = self.model.as_ref().map(|model| model.selection.head);
+        self.drop_files(paths, window, cx);
+    }
+
     /// Shipping's `fileHandlerPlugin` drop: each file is catalogued as an attachment and
     /// inserted at the drop point, images as images and the rest as file cards.
     fn drop_files(
@@ -1310,7 +1321,11 @@ impl EditorPane {
                         let initial = this.image_widths.get(&id).copied().unwrap_or(px(120.));
                         let max = this
                             .viewport
-                            .map_or(initial, |viewport| viewport.size.width - px(24.))
+                            .map_or(initial, |viewport| {
+                                (viewport.size.width - crate::ui::NOTE_SIDE_PADDING * 2.)
+                                    .min(crate::ui::NOTE_MAX_WIDTH)
+                                    - px(24.)
+                            })
                             .max(px(120.));
                         this.resize = Some(ImageResize {
                             id,
@@ -1816,7 +1831,28 @@ impl EditorPane {
         }).detach();
     }
 
+    /// Each block sits in the note's centered readable column.
     fn render_block(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let block = self.render_block_content(index, window, cx);
+        let last = index + 1 == self.list_count + usize::from(self.footer.is_some());
+        div()
+            .w_full()
+            .flex()
+            .justify_center()
+            // Keeps text off the window edge when the window is narrower than the column.
+            .px(crate::ui::NOTE_SIDE_PADDING)
+            // The last block scrolls clear of the floating chat bar.
+            .when(last, |view| view.pb(crate::ui::NOTE_BOTTOM_CLEARANCE))
+            .child(div().w_full().max_w(crate::ui::NOTE_MAX_WIDTH).child(block))
+            .into_any_element()
+    }
+
+    fn render_block_content(
         &mut self,
         index: usize,
         window: &mut Window,

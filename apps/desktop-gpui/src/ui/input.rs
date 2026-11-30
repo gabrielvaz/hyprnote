@@ -160,6 +160,10 @@ impl TextInput {
         self
     }
 
+    pub fn read_only(&self) -> bool {
+        self.read_only
+    }
+
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
         self.read_only = read_only;
         cx.notify();
@@ -515,6 +519,8 @@ impl Render for TextInput {
         });
         let colors = theme(window);
         let input = cx.entity();
+        // Display-size fields, such as the note heading, grow with their text.
+        let line_height = (self.text_size * 1.3).max(px(24.));
         div()
             .id("text-input")
             .w_full()
@@ -741,7 +747,7 @@ impl Render for TextInput {
                         },
                     )
                     .w_full()
-                    .h(px(24.)),
+                    .h(line_height),
                 )
             })
     }

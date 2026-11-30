@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use super::{
     AxNode, MeetingCapturedChatMessage, MeetingChatDirection, MeetingChatTarget, MeetingPlatform,
-    MeetingSurface, node_labels, path_is_ancestor, validated_chat_capture_scope,
+    MeetingSurface, fold_label, node_labels, path_is_ancestor, validated_chat_capture_scope,
 };
 
 pub(super) fn is_zoom_meeting_scope_node(node: &AxNode) -> bool {
@@ -12,8 +12,23 @@ pub(super) fn is_zoom_meeting_scope_node(node: &AxNode) -> bool {
         return false;
     }
 
-    let title = node.title.as_deref().unwrap_or_default().to_lowercase();
-    title.contains("zoom meeting") || title.trim() == "meeting"
+    let title = fold_label(node.title.as_deref().unwrap_or_default());
+    // "Zoom Meeting", "Reunião Zoom", "Riunione Zoom", "Reunión de Zoom"; Linux titles it "Meeting".
+    [
+        "zoom meeting",
+        "reuniao zoom",
+        "reuniao do zoom",
+        "riunione zoom",
+        "riunione di zoom",
+        "reunion zoom",
+        "reunion de zoom",
+    ]
+    .iter()
+    .any(|name| title.contains(name))
+        || matches!(
+            title.as_str(),
+            "meeting" | "reuniao" | "riunione" | "reunion"
+        )
 }
 
 pub(super) fn is_zoom_chat_scope_node(node: &AxNode) -> bool {

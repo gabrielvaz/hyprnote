@@ -137,7 +137,15 @@ impl EditorPane {
                 }
                 "v" => {
                     if let Some(item) = cx.read_from_clipboard() {
-                        if let Some(text) = item.text() {
+                        // Unlocked fork: screenshot tools and Finder put a copied image on the
+                        // clipboard as its file path; paste the file, not the path text.
+                        let copied_files = item
+                            .text()
+                            .and_then(|text| super::drop::copied_files(&text));
+                        if let Some(paths) = copied_files {
+                            self.paste_files(&paths, window, cx);
+                            cx.notify();
+                        } else if let Some(text) = item.text() {
                             let metadata = if modifiers.shift {
                                 None
                             } else {
@@ -150,6 +158,16 @@ impl EditorPane {
                             .find(|entry| matches!(entry, gpui::ClipboardEntry::Image(_)))
                         {
                             self.paste_image(image.clone(), cx);
+                            cx.notify();
+                        } else if let Some(gpui::ClipboardEntry::ExternalPaths(paths)) = item
+                            .entries()
+                            .iter()
+                            .find(|entry| matches!(entry, gpui::ClipboardEntry::ExternalPaths(_)))
+                        {
+                            // Unlocked fork: a screenshot copied from its thumbnail or Finder
+                            // arrives as a file; paste it like a drop at the caret.
+                            let paths = paths.paths().to_vec();
+                            self.paste_files(&paths, window, cx);
                             cx.notify();
                         }
                     }

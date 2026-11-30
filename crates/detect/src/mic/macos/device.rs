@@ -124,10 +124,7 @@ mod tests {
 
     #[test]
     fn any_running_device_counts_as_mic_in_use() {
-        assert_eq!(
-            combine_running([Some(false), None, Some(true)]),
-            Some(true)
-        );
+        assert_eq!(combine_running([Some(false), None, Some(true)]), Some(true));
     }
 
     #[test]

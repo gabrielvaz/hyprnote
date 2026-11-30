@@ -1,3 +1,4 @@
+pub mod active_speakers;
 mod batch_refine;
 mod channel_state;
 mod label;

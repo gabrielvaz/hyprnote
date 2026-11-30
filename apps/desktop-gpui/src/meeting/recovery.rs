@@ -627,8 +627,32 @@ impl Recovery {
         gaps: Vec<Interval>,
         resolver: &RecoveryResolver,
     ) -> Result<()> {
+        self.repair_chunk(store, session, transcript, chunk, gaps, resolver, true)
+            .await
+    }
+
+    /// Unlocked fork: `honor_incidents` false keeps a chunk's transcription when a capture
+    /// incident (a mic dropout, a lost channel) lands while it runs. A batch capture
+    /// transcribes every chunk anyway, so an incident says nothing about this chunk's words;
+    /// cancelling it only made the next pass redo it, and steady incidents (the batch run's
+    /// own load can cause mic dropouts) kept one chunk from ever finishing.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn repair_chunk(
+        &self,
+        store: &TranscriptStore,
+        session: SessionId,
+        transcript: Arc<str>,
+        chunk: RecoveryAudioChunk,
+        gaps: Vec<Interval>,
+        resolver: &RecoveryResolver,
+        honor_incidents: bool,
+    ) -> Result<()> {
         let _guard = self.serial.lock().await;
-        let generation = self.generation.load(Ordering::Acquire);
+        let generation = if honor_incidents {
+            Some(self.generation.load(Ordering::Acquire))
+        } else {
+            None
+        };
         self.check(generation)?;
         let snapshot = store.snapshot(transcript.clone())?.receive().await?;
         let offset =
@@ -657,12 +681,20 @@ impl Recovery {
                 continue;
             };
             for word in alternative.words {
+                // Unlocked fork: one badly timed word used to fail (and so retain) the whole
+                // chunk, and the next pass got the same answer; drop just that word.
                 if !word.start.is_finite()
                     || !word.end.is_finite()
                     || word.start < 0.
                     || word.end < word.start
                 {
-                    return Err(failure("Provider returned invalid recovery timestamps."));
+                    tracing::warn!(
+                        chunk = %chunk.id,
+                        start = word.start,
+                        end = word.end,
+                        "recovery_word_invalid_timestamps_dropped"
+                    );
+                    continue;
                 }
                 let text = format!("{} ", word.punctuated_word.unwrap_or(word.word));
                 text_bytes += text.len();
@@ -707,8 +739,10 @@ impl Recovery {
         release(directory, chunk.id).await
     }
 
-    fn check(&self, generation: u64) -> Result<()> {
-        if self.cancellation.is_cancelled() || self.generation.load(Ordering::Acquire) != generation
+    fn check(&self, generation: Option<u64>) -> Result<()> {
+        if self.cancellation.is_cancelled()
+            || generation
+                .is_some_and(|generation| self.generation.load(Ordering::Acquire) != generation)
         {
             Err(ServiceError::Cancelled)
         } else {

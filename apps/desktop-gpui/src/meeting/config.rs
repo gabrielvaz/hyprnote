@@ -297,6 +297,7 @@ impl ProviderServices {
         keywords.extend(preferences.strings("personalization_dictionary_terms")?);
         normalize_keywords(&mut keywords);
         let retention = Retention::from_setting(preferences.value("audio_retention"))?;
+        let soniqo = connection.provider == "soniqo" || connection.model.starts_with("soniqo-");
         let mut params = SessionParams {
             session_id: session.0.to_string(),
             retain_audio: Some(retention != Retention::Never),
@@ -317,14 +318,35 @@ impl ProviderServices {
             participant_human_ids: participants,
             self_human_id: connection.self_human_id,
             speaker_assignments: Vec::new(),
+            live_preview: false,
         };
         params.transcription_mode = params.effective_transcription_mode();
+        let mut final_pass = false;
+        // Experimental: Apple Speech live preview crashed on resume (SpeechAnalyzerBridge), so it
+        // is opt-in until that is fixed.
+        let apple_preview = preferences.value("live_preview_apple_speech").as_bool() == Some(true);
+        if soniqo && apple_preview && params.transcription_mode == TranscriptionMode::Batch {
+            match apple_speech_preview(params.clone()).await {
+                Some(preview) => {
+                    let language = preview.languages.first().map(|l| l.bcp47_code());
+                    tracing::info!(
+                        anarlog.stt.language = ?language,
+                        "apple_speech_live_preview_selected"
+                    );
+                    params = preview;
+                    // "Don't save" keeps no recording to transcribe again; its live text stays.
+                    final_pass = retention != Retention::Never;
+                }
+                None => tracing::info!("apple_speech_live_preview_unavailable"),
+            }
+        }
         Ok(CaptureConfig {
             params,
             provider: connection.provider,
             retention,
             memo,
             recovery: Some(self.recovery_resolver()),
+            final_pass,
         })
     }
 
@@ -387,6 +409,53 @@ impl ProviderServices {
             Ok((memo, ids, keywords))
         })?.receive().await
     }
+}
+
+/// Unlocked fork: Soniqo's realtime model is English-only, so a Soniqo meeting in another
+/// language records in batch mode with nothing to read until it ends. Apple Speech
+/// (on-device, macOS 26) streams the meeting's main language instead as a live preview, which
+/// the Soniqo batch pass replaces after capture. `None` keeps batch mode: Apple Speech is
+/// unavailable, the language is not added in System Settings, or its assets are still
+/// downloading (a download is started so a later meeting gets the preview).
+async fn apple_speech_preview(params: SessionParams) -> Option<SessionParams> {
+    use anlg_transcribe_speechanalyzer as apple;
+
+    let primary = params.languages.first()?.clone();
+    tokio::task::spawn_blocking(move || {
+        if !apple::AppleSpeechModel::Default.is_available_on_current_platform() {
+            return None;
+        }
+        let locale = apple::resolve_session_locale(std::slice::from_ref(&primary))?;
+        match apple::model_download_state(&locale) {
+            Ok(state) if state.status == "ready" => {}
+            Ok(state) => {
+                if state.status != "downloading"
+                    && let Err(error) = apple::start_model_download(&locale)
+                {
+                    tracing::warn!(%error, "apple_speech_preview_download_failed");
+                }
+                return None;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "apple_speech_preview_state_failed");
+                return None;
+            }
+        }
+        let preview = SessionParams {
+            transcription_mode: TranscriptionMode::Live,
+            model: apple::MODEL_ID.into(),
+            base_url: apple::LOCAL_BASE_URL.into(),
+            api_key: String::new(),
+            // One locale streams; the batch pass still gets every meeting language.
+            languages: vec![primary],
+            live_preview: true,
+            ..params
+        };
+        (preview.effective_transcription_mode() == TranscriptionMode::Live).then_some(preview)
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 pub(crate) fn normalize_keywords(values: &mut Vec<String>) {

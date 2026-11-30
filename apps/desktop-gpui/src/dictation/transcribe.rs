@@ -113,12 +113,37 @@ impl Request {
     }
 }
 
-/// The live preview connection, when the selected provider resolves.
+/// The live preview, or `None` when none can run: the selected provider has no realtime
+/// connection here (a local Soniqo model, for instance). Unlocked fork: with the experimental
+/// `live_preview_apple_speech` setting on, on-device Apple Speech previews the main language
+/// instead when the selected model cannot stream it.
 pub async fn preview(services: &ProviderServices, request: &Request) -> Option<PreviewConfig> {
+    let languages = request.languages();
     let connection = services
         .connection(&request.preferences, ProviderKind::Stt, false)
         .await
-        .ok()?;
+        .ok()
+        .filter(|connection| super::preview::streams(&connection.provider, &connection.base_url));
+    let apple_speech = request
+        .preferences
+        .value("live_preview_apple_speech")
+        .as_bool()
+        == Some(true);
+    let streams_language = connection.as_ref().is_some_and(|connection| {
+        anlg_listener2_core::is_supported_languages_live(
+            language_provider(&connection.provider),
+            Some(&connection.model),
+            &languages,
+        )
+        .unwrap_or(true)
+    });
+    if apple_speech
+        && !streams_language
+        && let Some(preview) = apple_speech_preview(&languages).await
+    {
+        return Some(preview);
+    }
+    let connection = connection?;
     Some(PreviewConfig {
         provider: connection.provider,
         base_url: connection.base_url,
@@ -127,11 +152,57 @@ pub async fn preview(services: &ProviderServices, request: &Request) -> Option<P
             model: Some(connection.model),
             channels: 1,
             sample_rate: super::recorder::SAMPLE_RATE,
-            languages: request.languages(),
+            languages,
             keywords: request.keywords(),
             num_speakers: Some(1),
             ..Default::default()
         },
+        apple_speech: None,
+    })
+}
+
+/// The meeting's Apple Speech preview rules for dictation: macOS 26, the main language added
+/// in System Settings and its assets installed (a download starts for the next dictation).
+async fn apple_speech_preview(languages: &[anlg_language::Language]) -> Option<PreviewConfig> {
+    use anlg_transcribe_speechanalyzer as apple;
+
+    let primary = languages.first()?.clone();
+    let locale = tokio::task::spawn_blocking(move || {
+        if !apple::AppleSpeechModel::Default.is_available_on_current_platform() {
+            return None;
+        }
+        let locale = apple::resolve_session_locale(std::slice::from_ref(&primary))?;
+        match apple::model_download_state(&locale) {
+            Ok(state) if state.status == "ready" => Some(locale),
+            Ok(state) => {
+                if state.status != "downloading"
+                    && let Err(error) = apple::start_model_download(&locale)
+                {
+                    tracing::warn!(%error, "dictation_apple_speech_download_failed");
+                }
+                None
+            }
+            Err(error) => {
+                tracing::warn!(%error, "dictation_apple_speech_state_failed");
+                None
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten()?;
+    Some(PreviewConfig {
+        provider: "apple_speech".into(),
+        base_url: apple::LOCAL_BASE_URL.into(),
+        api_key: String::new(),
+        params: owhisper_interface::ListenParams {
+            model: Some(apple::MODEL_ID.into()),
+            channels: 1,
+            sample_rate: super::recorder::SAMPLE_RATE,
+            num_speakers: Some(1),
+            ..Default::default()
+        },
+        apple_speech: Some(locale),
     })
 }
 

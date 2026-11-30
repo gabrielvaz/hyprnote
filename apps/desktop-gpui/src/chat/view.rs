@@ -119,6 +119,7 @@ pub fn right_panel(chat: &Entity<ChatView>, window: &Window, cx: &App) -> Option
 pub fn overlay(
     chat: &Entity<ChatView>,
     route: &Route,
+    workspace_record: Option<(desktop_runtime::SessionId, crate::workspace::RecordControl)>,
     window: &Window,
     cx: &App,
 ) -> Option<AnyElement> {
@@ -134,6 +135,152 @@ pub fn overlay(
     match mode {
         ChatMode::FloatingClosed if state::shows_cta(route) => {
             let open = chat.clone();
+            // On a note the pill spans the note's readable column, edge to edge with the
+            // body text (rows inset 12px inside the column), and shrinks with it.
+            let note = matches!(route, Route::Session(_));
+            let (max_width, side, height) = if note {
+                (crate::ui::NOTE_MAX_WIDTH - px(24.), px(12.), px(50.))
+            } else {
+                (px(CTA_MAX_WIDTH), px(16.), px(40.))
+            };
+            let state = chat.read(cx);
+            // Unlocked fork: the note's Record / Stop sits left of the bar, and "What did I
+            // miss?" rides inside it while the meeting records.
+            let record = note
+                .then(|| state.record_control_with(workspace_record, cx))
+                .flatten();
+            let missed = note && state.missed_available(cx);
+            let confirm = state.confirm_stop;
+            let hovered = state.record_hovered;
+            let record_button = record.map(|control| {
+                use crate::workspace::RecordControl;
+                let red: Hsla = rgb(0xef4444).into();
+                let recording = control == RecordControl::Recording;
+                let finalizing = control == RecordControl::Finalizing;
+                let (toggle, hover) = (chat.clone(), chat.clone());
+                let session = match route {
+                    Route::Session(session) => Some(session.clone()),
+                    _ => None,
+                };
+                div()
+                    .id("chat-record")
+                    .a11y_button(match control {
+                        RecordControl::Record => "Start recording",
+                        RecordControl::Resume => "Resume recording",
+                        RecordControl::Recording => "Stop recording",
+                        RecordControl::Finalizing => "Finalizing transcript",
+                    })
+                    .h(height)
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(16.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(if recording {
+                        red.opacity(0.45)
+                    } else {
+                        colors.border.opacity(0.7)
+                    })
+                    .bg(if recording && hovered {
+                        red.opacity(0.1)
+                    } else if dark(window) {
+                        colors.card
+                    } else {
+                        gpui::white()
+                    })
+                    .shadow(vec![shadow(
+                        8.,
+                        28.,
+                        if dark(window) { 0.36 } else { 0.08 },
+                    )])
+                    .text_sm()
+                    .line_height(px(20.))
+                    .font_weight(crate::ui::theme::MEDIUM)
+                    .text_color(if finalizing {
+                        colors.muted_foreground
+                    } else {
+                        colors.foreground
+                    })
+                    .when(!finalizing, |view| {
+                        view.cursor_pointer()
+                            .when(!recording, |view| {
+                                view.hover(|style| style.bg(colors.accent))
+                            })
+                            .on_hover(move |hovered: &bool, _, cx| {
+                                let hovered = *hovered;
+                                hover.update(cx, |chat, cx| chat.hover_record(hovered, cx))
+                            })
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                toggle.update(cx, |chat, cx| chat.toggle_record(cx))
+                            })
+                    })
+                    .map(|view| match control {
+                        RecordControl::Recording => {
+                            // The live waveform; hovering turns it into the stop square.
+                            let mark = if hovered {
+                                div()
+                                    .w(px(20.))
+                                    .h(px(16.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon("chat/SquareIcon.svg", 12., red))
+                                    .into_any_element()
+                            } else {
+                                record_wave(session, red).into_any_element()
+                            };
+                            view.child(mark).child("Stop")
+                        }
+                        RecordControl::Resume => {
+                            view.child(crate::workspace::record_dot()).child("Resume")
+                        }
+                        RecordControl::Record => {
+                            view.child(crate::workspace::record_mark()).child("Record")
+                        }
+                        RecordControl::Finalizing => view
+                            .child(spinner(
+                                "chat-record-finalizing",
+                                14.,
+                                colors.muted_foreground,
+                            ))
+                            .child("Finalizing"),
+                    })
+            });
+            let missed_chip = missed.then(|| {
+                let ask = chat.clone();
+                div()
+                    .id("chat-cta-missed")
+                    .a11y_button("What did I miss?")
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(30.))
+                    .px(px(10.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.muted.opacity(0.6))
+                    .text_color(colors.foreground)
+                    .text_xs()
+                    .line_height(px(16.))
+                    .font_weight(crate::ui::theme::MEDIUM)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(colors.accent))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        ask.update(cx, |chat, cx| {
+                            chat.event(ChatEvent::Open, window, cx);
+                            chat.what_did_i_miss(cx);
+                        })
+                    })
+                    .child(icon("chat/HistoryIcon.svg", 14., colors.foreground))
+                    .child("What did I miss?")
+            });
+            let dialog = confirm.then(|| stop_dialog(chat, window));
             Some(
                 div()
                     .absolute()
@@ -142,50 +289,76 @@ pub fn overlay(
                     .flex_col()
                     .justify_end()
                     .items_center()
-                    .px_4()
+                    .px(side)
                     .pb(px(12.) + lift)
+                    .children(dialog)
                     .child(
                         div()
-                            .id("chat-cta")
-                            .a11y_button(if matches!(route, Route::Task(_)) {
-                                "Work on this task"
-                            } else {
-                                "Ask anything"
-                            })
                             .w_full()
-                            .max_w(px(CTA_MAX_WIDTH))
-                            .h(px(40.))
+                            .max_w(max_width)
                             .flex()
                             .items_center()
-                            .px_4()
-                            .border_1()
-                            .border_color(colors.border.opacity(0.7))
-                            .bg(if dark(window) {
-                                colors.card
-                            } else {
-                                gpui::white()
-                            })
-                            .shadow(vec![shadow(6., 20., if dark(window) { 0.32 } else { 0.1 })])
-                            .cursor_text()
-                            .text_sm()
-                            .line_height(px(20.))
-                            .text_color(colors.muted_foreground)
-                            .on_click(move |_, window, cx| {
-                                open.update(cx, |chat, cx| chat.event(ChatEvent::Open, window, cx))
-                            })
-                            .child(div().flex_1().min_w_0().truncate().child(
-                                if matches!(route, Route::Task(_)) {
-                                    "Work on this task"
-                                } else {
-                                    "Ask anything"
-                                },
-                            )),
+                            .gap(px(8.))
+                            .children(record_button)
+                            .child(
+                                div()
+                                    .id("chat-cta")
+                                    .a11y_button(if matches!(route, Route::Task(_)) {
+                                        "Work on this task"
+                                    } else {
+                                        "Ask anything"
+                                    })
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(height)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .pl(px(18.))
+                                    .pr(px(10.))
+                                    .rounded(px(12.))
+                                    .border_1()
+                                    .border_color(colors.border.opacity(0.7))
+                                    .bg(if dark(window) {
+                                        colors.card
+                                    } else {
+                                        gpui::white()
+                                    })
+                                    .shadow(vec![shadow(
+                                        8.,
+                                        28.,
+                                        if dark(window) { 0.36 } else { 0.08 },
+                                    )])
+                                    .cursor_text()
+                                    .text_sm()
+                                    .line_height(px(20.))
+                                    .text_color(colors.muted_foreground)
+                                    .on_click(move |_, window, cx| {
+                                        open.update(cx, |chat, cx| {
+                                            chat.event(ChatEvent::Open, window, cx)
+                                        })
+                                    })
+                                    .child(div().flex_1().min_w_0().truncate().child(
+                                        if matches!(route, Route::Task(_)) {
+                                            "Work on this task"
+                                        } else {
+                                            "Ask anything"
+                                        },
+                                    ))
+                                    .children(missed_chip),
+                            ),
                     )
                     .into_any_element(),
             )
         }
         ChatMode::FloatingOpen => {
             let close = chat.clone();
+            // The open panel keeps the note column's width, like its closed pill.
+            let panel_width = if matches!(route, Route::Session(_)) {
+                crate::ui::NOTE_MAX_WIDTH - px(24.)
+            } else {
+                px(FLOATING_MAX_WIDTH)
+            };
             let state = chat.read(cx);
             let measured = state.panel_height.clone();
             let height = measured.get();
@@ -198,13 +371,14 @@ pub fn overlay(
                 .id("chat-floating-panel")
                 .occlude()
                 .w_full()
-                .max_w(px(FLOATING_MAX_WIDTH))
+                .max_w(panel_width)
                 .when(reveal.is_none(), |view| view.max_h_full())
                 .when(reveal.is_some(), |view| view.h(px(height)).flex_shrink_0())
                 .flex()
                 .flex_col()
                 .min_h_0()
                 .overflow_hidden()
+                .rounded(px(12.))
                 .border_1()
                 .border_color(colors.border.opacity(0.7))
                 .border_t_1()
@@ -232,7 +406,7 @@ pub fn overlay(
                     const START: f32 = 45.;
                     div()
                         .w_full()
-                        .max_w(px(FLOATING_MAX_WIDTH))
+                        .max_w(panel_width)
                         .flex()
                         .flex_col()
                         .justify_end()
@@ -273,6 +447,128 @@ pub fn overlay(
         }
         _ => None,
     }
+}
+
+/// Unlocked fork: four bars on the record button, driven by the note's live audio level
+/// (`LiveMeeting::amplitude`, as the floating bar's `DancingBars`). The level is read when the
+/// bars paint, so they follow the audio on every animation frame without a re-render.
+fn record_wave(session: Option<desktop_runtime::SessionId>, color: Hsla) -> impl IntoElement {
+    div()
+        .flex_none()
+        .w(px(20.))
+        .h(px(WAVE_HEIGHT))
+        .with_animation(
+            "chat-record-wave",
+            Animation::new(Duration::from_secs(3600)).repeat(),
+            move |frame, delta| {
+                let session = session.clone();
+                frame.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, cx| {
+                            let amplitude = live_amplitude(session.as_ref(), cx);
+                            paint_wave(bounds, window, amplitude, delta * 3600., color);
+                        },
+                    )
+                    .size_full(),
+                )
+            },
+        )
+}
+
+const WAVE_HEIGHT: f32 = 16.;
+
+/// The live meeting's 0-1 audio level for `session`, 0 when it is not recording.
+fn live_amplitude(session: Option<&desktop_runtime::SessionId>, cx: &App) -> f32 {
+    session
+        .zip(crate::meeting::live::LiveState::global(cx))
+        .and_then(|(session, live)| live.read(cx).session(session).map(|live| live.amplitude))
+        .unwrap_or_default()
+        .clamp(0., 1.)
+}
+
+fn paint_wave(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    window: &mut Window,
+    amplitude: f32,
+    time: f32,
+    color: Hsla,
+) {
+    const COUNT: usize = 4;
+    const BAR: f32 = 2.5;
+    const GAP: f32 = 2.5;
+    let total = COUNT as f32 * BAR + (COUNT as f32 - 1.) * GAP;
+    let left = bounds.left() + (bounds.size.width - px(total)) / 2.;
+    let drive = 0.25 + amplitude * 0.9;
+    for index in 0..COUNT {
+        let wave = (time * 8.5 + index as f32 * 1.3).sin() * 0.5 + 0.5;
+        let height = (WAVE_HEIGHT * drive * (0.45 + wave * 0.55)).clamp(3., WAVE_HEIGHT);
+        let origin = point(
+            left + px(index as f32 * (BAR + GAP)),
+            bounds.center().y - px(height / 2.),
+        );
+        window.paint_quad(gpui::fill(
+            gpui::Bounds::new(origin, gpui::size(px(BAR), px(height))),
+            color,
+        ));
+    }
+}
+
+/// Unlocked fork: "Stop recording?" before the button beside the chat bar stops a meeting.
+fn stop_dialog(chat: &Entity<ChatView>, window: &Window) -> AnyElement {
+    use crate::workspace::resource_list::{dialog_button, glass_dialog, modal};
+    let colors = theme(window);
+    let (outside, keep, stop) = (chat.clone(), chat.clone(), chat.clone());
+    modal(
+        window,
+        glass_dialog(colors)
+            .a11y_dialog("Stop recording?")
+            .on_mouse_down_out(move |_, _, cx| {
+                outside.update(cx, |chat, cx| chat.close_stop_confirmation(cx))
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .text_center()
+                    .text_size(px(13.))
+                    .child(
+                        div()
+                            .line_height(px(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Stop recording?"),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .line_height(px(17.7))
+                            .child("The transcript is finalized once recording stops."),
+                    ),
+            )
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(2)
+                    .gap_2()
+                    .child(
+                        dialog_button("dialog-cancel", "Keep recording", false, colors).on_click(
+                            move |_, _, cx| {
+                                keep.update(cx, |chat, cx| chat.close_stop_confirmation(cx))
+                            },
+                        ),
+                    )
+                    .child(
+                        dialog_button("dialog-confirm", "Stop", true, colors).on_click(
+                            move |_, _, cx| {
+                                stop.update(cx, |chat, cx| chat.confirm_stop_recording(cx))
+                            },
+                        ),
+                    ),
+            )
+            .into_any_element(),
+    )
 }
 
 /// Shipping's `isContextLengthError`.
@@ -454,6 +750,7 @@ impl ChatView {
                 .gap(px(10.))
                 .px(px(10.))
                 .py(px(6.))
+                .rounded(px(8.))
                 .cursor_pointer()
                 .when(active, |view| {
                     view.bg(colors.muted).hover(|s| s.bg(colors.accent))
@@ -507,11 +804,17 @@ impl ChatView {
             .a11y_group(gpui::Role::Menu, "Recent chats")
             .occlude()
             .w(px(288.))
-            .p(px(2.))
+            .rounded(px(12.))
+            .overflow_hidden()
             .border_1()
-            .border_color(colors.app_floating_border)
-            .bg(colors.app_floating_chrome)
-            .shadow(vec![shadow(10., 15., 0.1), shadow(4., 6., 0.1)])
+            .border_color(colors.border.opacity(0.7))
+            .bg(colors.app_floating_panel)
+            // Unlocked fork: the soft single shadow of the "Ask anything" card.
+            .shadow(vec![shadow(
+                4.,
+                16.,
+                if dark(window) { 0.32 } else { 0.08 },
+            )])
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.history_open = false;
                 cx.notify();
@@ -520,9 +823,6 @@ impl ChatView {
             .child(
                 div()
                     .p(px(6.))
-                    .border_1()
-                    .border_color(colors.app_floating_border)
-                    .bg(colors.app_floating_panel)
                     .text_color(colors.popover_foreground)
                     .child(
                         div()
@@ -1178,6 +1478,53 @@ impl ChatView {
             })
     }
 
+    /// Unlocked fork: "What did I miss?" is offered while the note records, and right after
+    /// for a note that already used it.
+    pub(super) fn missed_available(&self, cx: &App) -> bool {
+        self.context
+            .as_ref()
+            .is_some_and(|session| self.live_meeting(cx) || self.missed.contains_key(session))
+    }
+
+    /// The "What did I miss?" chip above the composer.
+    fn missed_row(&self, colors: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.missed_available(cx) {
+            return None;
+        }
+        let right = self.mode == ChatMode::RightPanelOpen;
+        Some(
+            div()
+                .flex()
+                .pt_1()
+                .pb(px(6.))
+                .when(right, |view| view.px_2())
+                .when(!right, |view| view.px_4())
+                .child(
+                    div()
+                        .id("chat-missed")
+                        .a11y_button("What did I miss?")
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .h(px(28.))
+                        .px(px(10.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.background)
+                        .text_color(colors.foreground)
+                        .text_xs()
+                        .line_height(px(16.))
+                        .font_weight(crate::ui::theme::MEDIUM)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(colors.accent))
+                        .on_click(cx.listener(|this, _, _, cx| this.what_did_i_miss(cx)))
+                        .child(icon("chat/HistoryIcon.svg", 14., colors.foreground))
+                        .child("What did I miss?"),
+                ),
+        )
+    }
+
     fn queue_list(&self, colors: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         if self.queue.is_empty() {
             return None;
@@ -1376,6 +1723,9 @@ impl ChatView {
                 .overflow_hidden()
                 .pl_4()
                 .pr(px(6.))
+                // Unlocked fork: the input row rounds like the panel around it, inset 8px so
+                // its corners sit clear of the panel's.
+                .rounded(px(12.))
                 .border_1()
                 .border_color(colors.border.opacity(0.7))
                 .bg(if dark(window) {
@@ -1414,7 +1764,7 @@ impl ChatView {
             .min_w_0()
             .flex_shrink_0()
             .when(right, |view| view.px_2().pb_3())
-            .when(!right, |view| view.px_1().pb_1())
+            .when(!right, |view| view.px_2().pb_2())
             .children(indicator)
             .child(surface)
     }
@@ -1735,6 +2085,7 @@ impl Render for ChatView {
             .child(self.body(window, cx))
             .when(self.model_ready(cx) == Some(true), |view| {
                 view.children(self.queue_list(&colors, cx))
+                    .children(self.missed_row(&colors, cx))
                     .child(self.composer_surface(window, cx))
             })
             .children(self.fullscreen_table(window, cx))

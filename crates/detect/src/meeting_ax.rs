@@ -36,6 +36,7 @@ mod linux;
 mod node;
 #[cfg(any(test, target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod platform;
+mod speaking;
 mod types;
 #[cfg(target_os = "windows")]
 mod windows;
@@ -66,8 +67,9 @@ use node::node_text;
 #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(unused_imports))]
 #[cfg(any(test, target_os = "macos", target_os = "linux", target_os = "windows"))]
 use node::{
-    is_platform_active_call_control, is_platform_meeting_control, node_has_positive_bounds,
-    node_labels, node_needs_bounds, nodes_show_remote_screen_share, searchable_node_text,
+    fold_label, is_discord_voice_connected_label, is_platform_active_call_control,
+    is_platform_meeting_control, is_teams_leave_label, node_has_positive_bounds, node_labels,
+    node_needs_bounds, nodes_show_remote_screen_share, searchable_node_text,
     teams_has_active_call_evidence,
 };
 #[cfg(any(test, target_os = "linux", target_os = "windows"))]
@@ -86,6 +88,7 @@ use platform::{MeetingAppBundleKind, is_meeting_app_bundle};
 #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(unused_imports))]
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 use platform::{running_apps_for_bundle, running_meeting_apps};
+pub use speaking::{MeetingActiveSpeakers, SpeakingLabel, speaking_label};
 #[cfg_attr(target_os = "windows", allow(unused_imports))]
 #[cfg(any(test, target_os = "macos", target_os = "linux", target_os = "windows"))]
 use types::{
@@ -1135,9 +1138,9 @@ fn native_meeting_window_is_validated(platform: &MeetingPlatform, nodes: &[AxNod
                     .iter()
                     .any(|node| is_platform_active_call_control(platform, node))
         }
-        MeetingPlatform::Discord => nodes.iter().any(|node| {
-            node_labels(node).any(|label| label.trim().eq_ignore_ascii_case("voice connected"))
-        }),
+        MeetingPlatform::Discord => nodes
+            .iter()
+            .any(|node| node_labels(node).any(is_discord_voice_connected_label)),
         MeetingPlatform::MicrosoftTeams => {
             nodes
                 .iter()
@@ -1538,6 +1541,46 @@ fn inspect_app(
     pid: i32,
     accessibility_trusted: bool,
 ) -> MeetingAccessibilityInspection {
+    inspect_app_scoped(app, pid, accessibility_trusted).0
+}
+
+/// Unlocked fork: who each in-call meeting app among `bundle_ids` shows speaking right now.
+/// Only apps with a validated active call are read; others return nothing.
+#[cfg(target_os = "macos")]
+pub fn inspect_meeting_active_speakers(bundle_ids: &[String]) -> Vec<MeetingActiveSpeakers> {
+    if !macos_accessibility_client::accessibility::application_is_trusted() {
+        return Vec::new();
+    }
+    running_meeting_apps()
+        .into_iter()
+        .filter(|(app, _)| bundle_ids.iter().any(|id| id.trim() == app.id))
+        .filter_map(|(app, pid)| {
+            let (inspection, nodes) = inspect_app_scoped(app, pid, true);
+            if !inspection.active_call {
+                return None;
+            }
+            let (names, self_names) = speaking::speaking_names(&nodes);
+            Some(MeetingActiveSpeakers {
+                app_id: inspection.app.id,
+                platform: inspection.platform,
+                names,
+                self_names,
+            })
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn inspect_meeting_active_speakers(_bundle_ids: &[String]) -> Vec<MeetingActiveSpeakers> {
+    Vec::new()
+}
+
+#[cfg(target_os = "macos")]
+fn inspect_app_scoped(
+    app: MeetingApp,
+    pid: i32,
+    accessibility_trusted: bool,
+) -> (MeetingAccessibilityInspection, Vec<AxNode>) {
     let mut warnings = Vec::new();
     let bundle_platform = classify_bundle(&app.id);
     let mut window_title = None;
@@ -1625,7 +1668,7 @@ fn inspect_app(
     let surface = classify_surface(&app.id, &platform);
     let active_call =
         accessibility_trusted && scoped_meeting_is_active(&platform, &nodes, native_scope);
-    MeetingAccessibilityInspection {
+    let inspection = MeetingAccessibilityInspection {
         active_call,
         app,
         pid,
@@ -1635,7 +1678,8 @@ fn inspect_app(
         window_title,
         remote_screen_share: active_call && nodes_show_remote_screen_share(&nodes),
         warnings,
-    }
+    };
+    (inspection, nodes)
 }
 
 #[cfg(target_os = "macos")]

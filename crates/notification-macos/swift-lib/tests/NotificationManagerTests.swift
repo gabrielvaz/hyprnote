@@ -131,7 +131,7 @@ final class NotificationManagerTests: XCTestCase {
     let standard = makePayload(title: "Are you in a meeting?", footer: footer, style: nil)
     let short = makePayload(title: "Record this meeting?", footer: footer, style: .prompt)
     let long = makePayload(
-      title: "Record your meeting with Alex Rivera and Jordan Lee?",
+      title: "Record your meeting with Taylor Brooks and Jordan Mills?",
       footer: footer, style: .prompt)
 
     let standardSize = manager.panelSize(for: standard)

@@ -218,3 +218,189 @@ fn test_remote_screen_share_ignores_own_share_and_share_controls() {
         assert!(!label_indicates_remote_screen_share(label), "{label}");
     }
 }
+
+#[test]
+fn test_remote_screen_share_reads_portuguese_italian_and_spanish_labels() {
+    for label in [
+        // Teams and Google Meet
+        "Ana Souza está apresentando",
+        "Ana Souza esta apresentando",
+        "Ana Souza está compartilhando a tela",
+        "Marco Rossi sta presentando",
+        "Marco Rossi sta condividendo lo schermo",
+        "Ana López está presentando",
+        "Ana López está compartiendo su pantalla",
+        "Ana Souza (Apresentação)",
+        "Marco Rossi (presentazione)",
+        "Ana López (presentación)",
+        "Tela de Ana Souza",
+        "Tela de Ana Souza, selecionado",
+        "Schermo di Marco Rossi",
+        "Pantalla de Ana López",
+        // Zoom
+        "Você está visualizando a tela de Ana Souza",
+        "Stai visualizzando lo schermo di Marco Rossi",
+        "Está viendo la pantalla de Ana López",
+        "Compartilhamento de tela de Ana Souza",
+        "Condivisione schermo di Marco Rossi",
+        // New Teams stage
+        "Content shared by Jordan Lee",
+        "Conteúdo compartilhado por Ana Souza",
+        "Contenuto condiviso da Marco Rossi",
+        "Contenido compartido por Ana López",
+    ] {
+        assert!(label_indicates_remote_screen_share(label), "{label}");
+    }
+    for label in [
+        // Our own share and its banners
+        "Você está apresentando",
+        "Você está compartilhando sua tela",
+        "Está apresentando",
+        "Stai presentando",
+        "Stai condividendo lo schermo",
+        "Estás presentando",
+        "Está presentando",
+        "Usted está presentando",
+        "Content shared by you",
+        "Conteúdo compartilhado por você",
+        // Share controls
+        "Parar de apresentar",
+        "Parar compartilhamento",
+        "Interromper apresentação",
+        "Compartilhar tela",
+        "Compartilhamento de tela",
+        "Apresentar agora",
+        "Interrompi presentazione",
+        "Condividi schermo",
+        "Presenta ora",
+        "Detener presentación",
+        "Dejar de compartir",
+        "Compartir pantalla",
+        "Presentar ahora",
+        // Our own screen and bare words
+        "Sua tela",
+        "Il tuo schermo",
+        "Tu pantalla",
+        "Tela de ",
+        "Shared content view",
+    ] {
+        assert!(!label_indicates_remote_screen_share(label), "{label}");
+    }
+}
+
+/// The share stage of a live new-Teams (English UI) meeting as Accessibility reported it, trimmed
+/// to the nodes that matter.
+fn teams_share_stage(take_control: bool, stage_label: &str) -> Vec<AxNode> {
+    let mut nodes = vec![
+        fixture_node(0, "AXToolbar", "Meeting controls", &[0]),
+        fixture_node(1, "AXButton", "Unmute mic", &[0, 0]),
+        fixture_node(2, "AXButton", "Share", &[0, 1]),
+        fixture_node(3, "AXButton", "Annotate", &[0, 2]),
+        fixture_node(4, "AXGroup", "Calling controls", &[1]),
+        fixture_node(5, "AXButton", "Leave", &[1, 0]),
+        fixture_node(6, "AXGroup", "Shared content view", &[2]),
+        fixture_node(7, "AXMenuItem", stage_label, &[2, 0]),
+        fixture_node(8, "AXStaticText", "Jordan Lee", &[2, 0, 0]),
+    ];
+    if take_control {
+        nodes.push(fixture_node(9, "AXButton", "Take control", &[0, 3]));
+    }
+    nodes
+}
+
+#[test]
+fn test_new_teams_english_share_stage_is_a_remote_share() {
+    let stage = teams_share_stage(true, "Content shared by Jordan Lee");
+    assert!(scoped_meeting_is_active(
+        &MeetingPlatform::MicrosoftTeams,
+        &stage,
+        true,
+    ));
+    assert!(nodes_show_remote_screen_share(&stage));
+    // Either signal is enough on its own.
+    assert!(nodes_show_remote_screen_share(&teams_share_stage(
+        false,
+        "Content shared by Jordan Lee",
+    )));
+    assert!(nodes_show_remote_screen_share(&teams_share_stage(
+        true,
+        "Jordan Lee, muted",
+    )));
+    // Our own share: Annotate and the stage group stay, but no "Take control" and no other sharer.
+    assert!(!nodes_show_remote_screen_share(&teams_share_stage(
+        false,
+        "Content shared by you",
+    )));
+    let mut disabled = teams_share_stage(true, "Jordan Lee, muted");
+    disabled.last_mut().unwrap().enabled = Some(false);
+    assert!(!nodes_show_remote_screen_share(&disabled));
+    for label in ["Give control", "Stop sharing", "Annotate"] {
+        let mut nodes = teams_share_stage(false, "Jordan Lee, muted");
+        nodes.push(fixture_node(10, "AXButton", label, &[0, 4]));
+        assert!(!nodes_show_remote_screen_share(&nodes), "{label}");
+    }
+}
+
+#[test]
+fn test_localized_teams_and_zoom_calls_are_active() {
+    for (leave, surface) in [
+        ("Sair", "Controles de reunião"),
+        ("Sair", "Chat da reunião"),
+        ("Abbandona", "Controlli riunione"),
+        ("Esci", "Controlli della chiamata"),
+        ("Salir", "Controles de la reunión"),
+    ] {
+        let nodes = [
+            fixture_node(1, "AXButton", leave, &[0]),
+            fixture_node(2, "AXToolbar", surface, &[0]),
+        ];
+        assert!(
+            native_meeting_window_is_validated(&MeetingPlatform::MicrosoftTeams, &nodes),
+            "{leave} + {surface}"
+        );
+        // Leave alone is not a call.
+        assert!(!native_meeting_window_is_validated(
+            &MeetingPlatform::MicrosoftTeams,
+            &nodes[..1],
+        ));
+    }
+    for hang_up in ["Desligar", "Riaggancia", "Colgar"] {
+        assert!(native_meeting_window_is_validated(
+            &MeetingPlatform::MicrosoftTeams,
+            &[fixture_node(1, "AXButton", hang_up, &[0])],
+        ));
+    }
+    for (window, leave) in [
+        ("Reunião Zoom", "Sair"),
+        ("Riunione Zoom", "Esci"),
+        ("Reunión de Zoom", "Salir"),
+    ] {
+        let mut scope = node(0, "AXWindow", window, None);
+        scope.title = Some(window.to_string());
+        assert!(native_meeting_window_is_validated(
+            &MeetingPlatform::Zoom,
+            &[scope, fixture_node(1, "AXButton", leave, &[0])],
+        ));
+    }
+    assert!(native_meeting_window_is_validated(
+        &MeetingPlatform::Discord,
+        &[node(0, "AXStaticText", "Voz conectada", None)],
+    ));
+    for (platform, label) in [
+        (MeetingPlatform::GoogleMeet, "Sair da chamada"),
+        (MeetingPlatform::GoogleMeet, "Abbandona la chiamata"),
+        (MeetingPlatform::GoogleMeet, "Salir de la llamada"),
+        (MeetingPlatform::Webex, "Sair da reunião"),
+        (MeetingPlatform::Webex, "Abbandona riunione"),
+    ] {
+        assert!(
+            is_platform_active_call_control(&platform, &fixture_node(1, "AXButton", label, &[0])),
+            "{label}"
+        );
+    }
+    // A bare "Sair" does not classify a browser page as Zoom.
+    assert!(!is_platform_meeting_control(
+        &MeetingPlatform::Zoom,
+        &fixture_node(1, "AXButton", "Sair", &[0]),
+    ));
+}

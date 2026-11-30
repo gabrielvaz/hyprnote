@@ -17,12 +17,48 @@ pub struct PreviewConfig {
     pub base_url: String,
     pub api_key: String,
     pub params: ListenParams,
+    /// Unlocked fork: an on-device Apple Speech preview in this locale instead of the provider.
+    /// It only shows words while speaking; the selected provider still transcribes the result.
+    pub apple_speech: Option<String>,
+}
+
+/// Providers `run` can stream to, checked before connecting so a preview that cannot work is
+/// never started (the panel then stays compact instead of reporting it unavailable).
+const STREAMING_PROVIDERS: &[&str] = &[
+    "anarlog",
+    "deepgram",
+    "soniox",
+    "assemblyai",
+    "openai",
+    "cartesia",
+    "elevenlabs",
+    "gladia",
+    "meta",
+    "dashscope",
+    "wisprflow",
+    "smallestai",
+    "fireworks",
+    "mistral",
+    "xai",
+    "argmax",
+    "nari",
+    "google_generative_ai",
+];
+
+/// Whether `run` can stream to this provider at this address (local engines like Soniqo use
+/// a pseudo-URL the realtime clients cannot reach).
+pub fn streams(provider: &str, base_url: &str) -> bool {
+    STREAMING_PROVIDERS.contains(&provider)
+        && url::Url::parse(base_url).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https" | "ws" | "wss") && url.host_str().is_some()
+        })
 }
 
 pub struct Preview {
     sender: Option<mpsc::Sender<ListenClientInput>>,
     task: Option<JoinHandle<Result<String, ()>>>,
     cancellation: CancellationToken,
+    preview_only: bool,
 }
 
 impl Preview {
@@ -31,6 +67,7 @@ impl Preview {
         config: PreviewConfig,
         updates: Updates,
     ) -> Self {
+        let preview_only = config.apple_speech.is_some();
         let (sender, receiver) = mpsc::channel(32);
         let cancellation = CancellationToken::new();
         let cancelled = cancellation.clone();
@@ -50,6 +87,7 @@ impl Preview {
             sender: Some(sender),
             task: Some(task),
             cancellation,
+            preview_only,
         }
     }
 
@@ -70,6 +108,10 @@ impl Preview {
 
     pub async fn finish(mut self) -> Option<String> {
         self.sender.take();
+        if self.preview_only {
+            // Dropping cancels the preview; the recording is transcribed in one batch.
+            return None;
+        }
         let task = self.task.take()?;
         tokio::time::timeout(std::time::Duration::from_secs(15), task)
             .await
@@ -91,6 +133,9 @@ async fn run(
     updates: &Updates,
 ) -> Result<String, ()> {
     use owhisper_client::*;
+    if let Some(locale) = config.apple_speech.clone() {
+        return listen_apple_speech(locale, receiver, updates).await;
+    }
     let url = url::Url::parse(&config.base_url).map_err(|_| ())?;
     if !matches!(url.scheme(), "http" | "https" | "ws" | "wss") || url.host_str().is_none() {
         return Err(());
@@ -129,12 +174,12 @@ async fn run(
 
 async fn listen<A: RealtimeSttAdapter>(
     mut config: PreviewConfig,
-    mut receiver: mpsc::Receiver<ListenClientInput>,
+    receiver: mpsc::Receiver<ListenClientInput>,
     updates: &Updates,
 ) -> Result<String, ()> {
     config.params.channels = 1;
     config.params.sample_rate = super::recorder::SAMPLE_RATE;
-    let mut transcript = Transcript {
+    let transcript = Transcript {
         append_turns: config.provider == "cartesia",
         ..Default::default()
     };
@@ -147,7 +192,19 @@ async fn listen<A: RealtimeSttAdapter>(
         builder = builder.extra_header("x-device-fingerprint", anlg_host::fingerprint());
     }
     let client = builder.build_single().await.map_err(|_| ())?;
-    let (ended_tx, mut ended_rx) = tokio::sync::oneshot::channel();
+    let (audio, ended_rx) = audio(receiver);
+    let (responses, handle) = client.from_realtime_audio(audio).await.map_err(|_| ())?;
+    drive(responses, handle, ended_rx, transcript, false, updates).await
+}
+
+/// The recording's audio as a stream, and a signal once it has ended.
+fn audio(
+    mut receiver: mpsc::Receiver<ListenClientInput>,
+) -> (
+    impl futures::Stream<Item = ListenClientInput> + Send + Unpin + 'static,
+    tokio::sync::oneshot::Receiver<()>,
+) {
+    let (ended_tx, ended_rx) = tokio::sync::oneshot::channel();
     let mut ended_tx = Some(ended_tx);
     let audio = futures::stream::poll_fn(move |cx| {
         let result = receiver.poll_recv(cx);
@@ -158,7 +215,44 @@ async fn listen<A: RealtimeSttAdapter>(
         }
         result
     });
-    let (responses, handle) = client.from_realtime_audio(audio).await.map_err(|_| ())?;
+    (audio, ended_rx)
+}
+
+/// Unlocked fork: the on-device Apple Speech stream for languages the selected realtime model
+/// cannot preview (Soniqo's streaming model is English-only).
+async fn listen_apple_speech(
+    locale: String,
+    receiver: mpsc::Receiver<ListenClientInput>,
+    updates: &Updates,
+) -> Result<String, ()> {
+    let (audio, ended_rx) = audio(receiver);
+    let (responses, handle) = owhisper_client::LocalAppleSpeechLiveClient::new(locale)
+        .from_realtime_audio_single(
+            audio,
+            anlg_transcribe_speechanalyzer::TranscriptSource::Microphone,
+        )
+        .await
+        .map_err(|_| ())?;
+    // Apple Speech never marks a finalize response; its stream ends after finalizing instead.
+    drive(
+        responses,
+        handle,
+        ended_rx,
+        Transcript::default(),
+        true,
+        updates,
+    )
+    .await
+}
+
+async fn drive<E>(
+    responses: impl futures::Stream<Item = Result<StreamResponse, E>>,
+    handle: impl FinalizeHandle,
+    mut ended_rx: tokio::sync::oneshot::Receiver<()>,
+    mut transcript: Transcript,
+    ends_on_close: bool,
+    updates: &Updates,
+) -> Result<String, ()> {
     tokio::pin!(responses);
     let mut finalizing = false;
     loop {
@@ -168,7 +262,13 @@ async fn listen<A: RealtimeSttAdapter>(
                 handle.finalize().await;
             }
             response = responses.next() => {
-                let response = response.ok_or(())?.map_err(|_| ())?;
+                let Some(response) = response else {
+                    return match finalizing && ends_on_close {
+                        true => Ok(transcript.text()),
+                        false => Err(()),
+                    };
+                };
+                let response = response.map_err(|_| ())?;
                 if matches!(response, StreamResponse::ErrorResponse { .. }) {
                     return Err(());
                 }
@@ -327,6 +427,7 @@ mod tests {
             sender: Some(sender),
             task: None,
             cancellation: cancellation.clone(),
+            preview_only: false,
         };
         assert!(preview.send(&[-1.0, 0.0, 1.0]));
         assert!(!preview.send(&[0.5]));
@@ -336,6 +437,14 @@ mod tests {
         assert_eq!(bytes.as_ref(), &[1, 128, 0, 0, 255, 127]);
         drop(preview);
         assert!(cancellation.is_cancelled());
+    }
+
+    #[test]
+    fn local_engines_are_not_streamed_to() {
+        assert!(streams("deepgram", "https://api.deepgram.com/v1"));
+        assert!(!streams("soniqo", "soniqo://local"));
+        assert!(!streams("anarlog", "soniqo://local"));
+        assert!(!streams("unsupported", "https://example.test"));
     }
 
     #[test]
@@ -352,6 +461,7 @@ mod tests {
                 base_url: "http://localhost".into(),
                 api_key: String::new(),
                 params: ListenParams::default(),
+                apple_speech: None,
             },
             std::sync::Arc::new(move |update| {
                 let _ = sender.send(update);

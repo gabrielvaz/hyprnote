@@ -117,6 +117,11 @@ impl PreferencesView {
             )
             .child(
                 div()
+                    .child(controls::section_title("Profile").mb_4())
+                    .child(self.user_name_row(&colors)),
+            )
+            .child(
+                div()
                     .child(controls::section_title("Language & Region").mb_4())
                     .child(
                         div()
@@ -230,6 +235,26 @@ impl PreferencesView {
                     ),
             )
             .into_any_element()
+    }
+
+    /// Unlocked fork: the name the transcript gives the microphone in calls.
+    fn user_name_row(&self, colors: &Theme) -> impl IntoElement {
+        setting_row(
+            "Your name",
+            Some("Your microphone's speech in calls is labeled with this name.".into()),
+            true,
+            div()
+                .w_full()
+                .h(px(36.))
+                .px_3()
+                .flex()
+                .items_center()
+                .border_1()
+                .border_color(colors.input)
+                .text_sm()
+                .child(div().w_full().child(self.user_name_input.clone())),
+            colors,
+        )
     }
 
     /// `settings/general/spoken-languages.tsx`: chips plus a search field that suggests
@@ -1551,13 +1576,22 @@ impl PreferencesView {
                         cx,
                     ))
                     .child(self.switch_row(
+                        "live_preview_apple_speech",
+                        "Live transcript with Apple Speech (experimental)",
+                        Some("Shows a live transcript for languages the on-device live model lacks. Parakeet still writes the final transcript."),
+                        true,
+                        &colors,
+                        cx,
+                    ))
+                    .child(self.switch_row(
                         "auto_title_meetings",
                         "Name untitled meetings with AI",
                         Some("After the summary is ready. Calendar and typed titles are kept."),
                         true,
                         &colors,
                         cx,
-                    )),
+                    ))
+                    .child(self.rename_notes_row(window, cx)),
             )
             .child(
                 div().child(controls::section_title("Audio").mb_4()).child(

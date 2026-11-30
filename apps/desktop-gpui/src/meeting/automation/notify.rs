@@ -456,12 +456,12 @@ mod tests {
             mic_detected("k".into(), std::slice::from_ref(&teams), Some(&event), None).title
         };
         assert_eq!(
-            title(with(&["Alex"], "1:1")),
-            "Record your meeting with Alex?"
+            title(with(&["Taylor"], "1:1")),
+            "Record your meeting with Taylor?"
         );
         assert_eq!(
-            title(with(&["Alex", "Ana"], "Sync")),
-            "Record your meeting with Alex and Ana?"
+            title(with(&["Taylor", "Ana"], "Sync")),
+            "Record your meeting with Taylor and Ana?"
         );
         assert_eq!(
             title(with(&[], "Weekly sync")),

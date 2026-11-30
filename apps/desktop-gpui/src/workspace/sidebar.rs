@@ -1,18 +1,24 @@
 //! Sidebar chrome ported from `main/sidebar-timeline-chrome.tsx` and
 //! `sidebar/note-filter-menu.tsx`: the timeline header row (toggle, search and the sort menu),
-//! the Granola-style "New note" button with Home / Chat entries, the Settings footer, and the
-//! toggle that stays visible while the sidebar is collapsed.
+//! the Home / Start recording / New note / Chat entries, the Settings footer, and the toggle
+//! that stays visible while the sidebar is collapsed.
 
+use std::sync::Arc;
+
+use desktop_runtime::{CancellationToken, RenameSession, ServiceError, SessionId};
 use gpui::{
-    AnyElement, Context, KeyDownEvent, Window, anchored, deferred, div, prelude::*, px, svg,
+    AnyElement, App, Context, Entity, KeyDownEvent, Window, anchored, deferred, div, prelude::*,
+    px, svg,
 };
 
 use super::{
+    NoteView,
     navigation::Route,
     shell::{Navigate, WorkspaceView},
     timeline::{Grouping, Ordering, View},
 };
 use crate::chat::state::ChatEvent;
+use crate::contracts::{MeetingIntent, WorkspaceEvent};
 use crate::ui::a11y::Accessible;
 use crate::ui::theme::{Theme, theme};
 
@@ -173,6 +179,15 @@ fn nav_item(
         .child(div().flex_1().min_w_0().truncate().child(label))
 }
 
+/// The muted keyboard hint at the right edge of a nav row.
+fn nav_shortcut(keys: &'static str, colors: Theme) -> gpui::Div {
+    div()
+        .flex_shrink_0()
+        .text_xs()
+        .text_color(colors.muted_foreground)
+        .child(keys)
+}
+
 fn menu_item(
     id: impl Into<gpui::ElementId>,
     highlighted: bool,
@@ -212,6 +227,14 @@ pub(super) fn floating_panel_body(colors: Theme) -> gpui::Div {
         .bg(colors.app_floating_panel)
         .flex()
         .flex_col()
+}
+
+/// Reloads the note's stored title when `note` shows it; a title draft is kept and reported as
+/// a conflict by the note itself.
+pub(crate) fn refresh_note_title(note: &Entity<NoteView>, id: &SessionId, cx: &mut App) {
+    if note.read(cx).session_id() == Some(id) {
+        note.update(cx, |note, cx| note.refresh_session(cx));
+    }
 }
 
 impl WorkspaceView {
@@ -283,59 +306,24 @@ impl WorkspaceView {
             )
     }
 
-    /// The prominent "New note" button and the Home / Chat entries above the timeline.
+    /// The Home / Start recording / New note / Chat entries above the timeline.
     pub(super) fn sidebar_nav(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let colors = theme(window);
-        let shortcut = if cfg!(target_os = "macos") {
-            "⌘N"
+        let (new_note_keys, record_keys) = if cfg!(target_os = "macos") {
+            ("⌘N", "⇧⌘N")
         } else {
-            "Ctrl N"
+            ("Ctrl N", "Ctrl Shift N")
         };
         let home = self.current_route() == Route::Empty;
         let chat = self.chat.read(cx).is_open();
+        let recording = !self.recording.is_empty();
         div()
             .flex_shrink_0()
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child(
-                div().pr_1().pb_1().child(
-                    div()
-                        .id("new-note")
-                        .a11y_button("New note")
-                        .aria_keyshortcuts(shortcut)
-                        .w_full()
-                        .h(px(32.))
-                        .px_3()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .bg(colors.primary)
-                        .text_color(colors.primary_foreground)
-                        .text_sm()
-                        .line_height(px(20.))
-                        .font_weight(crate::ui::theme::MEDIUM)
-                        .shadow_xs()
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(colors.primary.opacity(0.9)))
-                        .on_click(cx.listener(|this, _, _, cx| this.create(false, cx)))
-                        .child(
-                            svg()
-                                .path("NoteEditIcon.svg")
-                                .size(px(16.))
-                                .flex_shrink_0()
-                                .text_color(colors.primary_foreground),
-                        )
-                        .child(div().flex_1().min_w_0().truncate().child("New note"))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_xs()
-                                .text_color(colors.primary_foreground.opacity(0.6))
-                                .child(shortcut),
-                        ),
-                ),
-            )
+            // Separates the actions from the first date heading of the timeline.
+            .pb(px(16.))
             .child(
                 nav_item(
                     "sidebar-home",
@@ -345,6 +333,37 @@ impl WorkspaceView {
                     colors,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.go_home(cx))),
+            )
+            .child(if recording {
+                nav_item(
+                    "sidebar-record",
+                    "meeting/SquareIcon.svg",
+                    "Stop recording",
+                    false,
+                    colors,
+                )
+                .on_click(
+                    cx.listener(|_, _, _, cx| {
+                        cx.emit(WorkspaceEvent::Meeting(MeetingIntent::Stop))
+                    }),
+                )
+            } else {
+                nav_item(
+                    "sidebar-record",
+                    "editor/Mic01Icon.svg",
+                    "Start recording",
+                    false,
+                    colors,
+                )
+                .aria_keyshortcuts(record_keys)
+                .on_click(cx.listener(|this, _, _, cx| this.create(true, cx)))
+                .child(nav_shortcut(record_keys, colors))
+            })
+            .child(
+                nav_item("new-note", "NoteEditIcon.svg", "New note", false, colors)
+                    .aria_keyshortcuts(new_note_keys)
+                    .on_click(cx.listener(|this, _, _, cx| this.create(false, cx)))
+                    .child(nav_shortcut(new_note_keys, colors)),
             )
             .child(
                 nav_item(
@@ -385,6 +404,58 @@ impl WorkspaceView {
                     this.navigate(Navigate::Open(Route::settings("app"), false), cx)
                 })),
             )
+    }
+
+    /// The sidebar's Rename: saves the title through the same conditional update as the note
+    /// header, against the stored row so a live recording's writes do not make it stale, then
+    /// lets every view showing the note pick up the new title.
+    pub(super) fn rename_note(&mut self, id: SessionId, title: Arc<str>, cx: &mut Context<Self>) {
+        let title: Arc<str> = title.trim().into();
+        if title.is_empty() {
+            return;
+        }
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let result = async {
+                let mut retried = false;
+                loop {
+                    let base = runtime
+                        .open_session(id.clone(), CancellationToken::new())?
+                        .receive()
+                        .await?;
+                    if base.summary.title == title {
+                        return Ok(base);
+                    }
+                    let renamed = runtime
+                        .rename_session(RenameSession {
+                            base: base.summary,
+                            title: title.clone(),
+                        })?
+                        .receive()
+                        .await;
+                    match renamed {
+                        Err(ServiceError::Conflict) if !retried => retried = true,
+                        result => return result,
+                    }
+                }
+            }
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(session) => {
+                        this.cache_title(id.clone(), session.summary.title.clone());
+                        this.reload(cx);
+                        refresh_note_title(&this.note, &id, cx);
+                        cx.emit(WorkspaceEvent::SessionRenamed(id));
+                    }
+                    Err(error) => {
+                        this.set_status(format!("Could not rename the note: {error}"), cx)
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Shows the home (empty) tab, reusing an open one when there is one.

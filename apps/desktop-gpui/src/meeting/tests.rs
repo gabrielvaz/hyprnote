@@ -2555,11 +2555,13 @@ async fn native_capture_uses_fixture_audio_and_keeps_unresolved_batch_marker() {
                         participant_human_ids: Vec::new(),
                         self_human_id: None,
                         speaker_assignments: Vec::new(),
+                        live_preview: false,
                     },
                     provider: "fixture".into(),
                     retention: Retention::Forever,
                     memo: String::new(),
                     recovery: None,
+                    final_pass: false,
                 })
             })
         }),

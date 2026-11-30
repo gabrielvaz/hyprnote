@@ -39,13 +39,23 @@ fn sidebar_names_its_controls_and_lists_the_timeline() {
         "Hide sidebar",
         "Search",
         "Sort notes",
-        "New note",
         "Home",
+        "Start recording",
+        "New note",
         "Chat",
         "Settings",
     ] {
         assert!(tree.find(Role::Button, name).clickable(), "{name}");
     }
+    let nav: Vec<_> = tree
+        .root()
+        .descendants()
+        .into_iter()
+        .filter(|node| node.role() == Role::Button)
+        .map(|node| node.label())
+        .filter(|label| ["Home", "Start recording", "New note", "Chat"].contains(label))
+        .collect();
+    assert_eq!(nav, ["Home", "Start recording", "New note", "Chat"]);
     let timeline = tree.find(Role::List, "Timeline");
     let rows = timeline.items(Role::Button);
     assert!(

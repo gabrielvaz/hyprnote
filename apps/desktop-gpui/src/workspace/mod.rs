@@ -22,6 +22,7 @@ mod note_lock;
 pub mod notes;
 pub mod notion_direct;
 mod open_note;
+pub(crate) use open_note::rename_notes;
 #[cfg(test)]
 mod persistence_tests;
 mod picker;
@@ -30,6 +31,7 @@ pub mod proposals;
 pub mod resource_list;
 mod search;
 mod shell;
+pub mod short_recording;
 mod sidebar;
 pub mod task;
 pub mod templates;
@@ -39,5 +41,6 @@ mod undo_delete;
 
 pub use contacts::facehash;
 pub use open_note::meeting_records::MeetingRecords;
-pub(crate) use open_note::{NoteEvent, NoteView};
+pub(crate) use open_note::{NoteEvent, NoteView, RecordControl, record_dot, record_mark};
 pub use shell::{WorkspaceAction, WorkspaceView};
+pub(crate) use sidebar::refresh_note_title;

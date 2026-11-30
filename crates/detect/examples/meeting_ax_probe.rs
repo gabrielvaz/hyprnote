@@ -17,6 +17,10 @@ fn main() {
             inspection.surface,
             inspection.window_title
         );
+        println!(
+            "active_call={} remote_screen_share={}",
+            inspection.active_call, inspection.remote_screen_share
+        );
         if inspection.warnings.is_empty() {
             println!("warnings: none");
         } else {
@@ -30,6 +34,14 @@ fn main() {
             for line in detect::describe_browser_ax(inspection.pid) {
                 println!("  {line}");
             }
+        }
+
+        // Unlocked fork: who the app shows speaking, as the recorder's speaker timeline reads it.
+        for speakers in detect::inspect_meeting_active_speakers(&[inspection.app.id.clone()]) {
+            println!(
+                "speaking platform={:?} others={:?} self={:?}",
+                speakers.platform, speakers.names, speakers.self_names
+            );
         }
 
         let capture = detect::capture_meeting_chat_messages(vec![inspection.app.id.clone()]);

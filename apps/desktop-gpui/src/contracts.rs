@@ -76,6 +76,8 @@ pub enum ProductEvent {
 #[derive(Clone, Debug)]
 pub enum WorkspaceEvent {
     SessionsDeleted(Arc<[SessionId]>),
+    /// A note was renamed outside its open views, which reload its title.
+    SessionRenamed(SessionId),
     AttachFile(SessionId),
     OpenEditor {
         session_id: SessionId,

@@ -156,7 +156,7 @@ pub fn render(meeting: &CanonicalMeeting) -> Result<Vec<anlg_export_core::Transc
             assignments,
         });
     }
-    let request = RenderTranscriptRequest {
+    let mut request = RenderTranscriptRequest {
         speaker_context: None,
         preview: None,
         transcripts,
@@ -173,6 +173,10 @@ pub fn render(meeting: &CanonicalMeeting) -> Result<Vec<anlg_export_core::Transc
             .collect(),
         self_human_id: None,
     };
+    if let Some(name) = &meeting.self_speaker_name {
+        crate::meeting::store::self_speaker(Some(name), &mut request.humans);
+        request.self_human_id = Some(crate::meeting::store::SELF_SPEAKER_ID.into());
+    }
     Ok(anlg_transcript::render_transcript_segments(request)
         .into_iter()
         .map(|segment| anlg_export_core::TranscriptItem {

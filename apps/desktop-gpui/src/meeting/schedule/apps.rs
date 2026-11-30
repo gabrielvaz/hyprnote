@@ -38,6 +38,18 @@ pub trait MeetingApps: Send + Sync {
     fn send_chat(&self, message: String, mic_app_ids: Vec<String>) -> Reply<ChatSend>;
     fn capture_chat(&self) -> Reply<ChatCapture>;
     fn capture_screen(&self, reset: bool) -> Reply<ScreenShare>;
+    /// Unlocked fork: the meeting companion's "Take snapshot". Captures the meeting app's
+    /// window right now, whether or not someone is sharing a screen, and leaves the automatic
+    /// sampler's state alone. `triggers` are the recording's meeting apps (canonical ids), the
+    /// fallback when accessibility cannot point at the call window.
+    fn capture_window_now(&self, triggers: Vec<String>) -> Reply<ScreenShare> {
+        let _ = triggers;
+        ready(Err("Snapshots are not available here".to_owned())).boxed()
+    }
+    /// Unlocked fork: who the meeting apps holding the microphone show speaking right now.
+    fn active_speakers(&self) -> Reply<Vec<anlg_detect::MeetingActiveSpeakers>> {
+        ready(Ok(Vec::new())).boxed()
+    }
     fn screen_recording_denied(&self) -> bool;
     fn open_url(&self, url: &str) -> Result<(), String>;
 }
@@ -181,6 +193,14 @@ pub fn is_browser(id: &str) -> bool {
     BROWSER_APP_IDS.contains(&id)
 }
 
+/// A known calling app that is not a browser, so its window reports its own call.
+pub fn is_native_call_app(app: &MicApp) -> bool {
+    !is_browser(&app.id)
+        && CALL_APPS
+            .iter()
+            .any(|(ids, _)| ids.contains(&app.id.as_str()))
+}
+
 /// Shipping's `isMeetingCapableMicApp`: a browser or a known calling app.
 pub fn is_meeting_capable(app: &MicApp) -> bool {
     let name = app.name.trim().to_lowercase();
@@ -188,6 +208,95 @@ pub fn is_meeting_capable(app: &MicApp) -> bool {
         || CALL_APPS
             .iter()
             .any(|(ids, names)| names.contains(&name.as_str()) || ids.contains(&app.id.as_str()))
+}
+
+/// What `anlg_detect::capture_meeting_window` answers when no window belongs to the app.
+const WINDOW_NOT_FOUND: &str = "meeting window not found";
+
+/// One place "Take snapshot" looks for the meeting window, in the order tried.
+#[derive(Debug, Clone, PartialEq)]
+enum SnapshotTarget {
+    /// The window accessibility inspected, by index into the inspections.
+    Inspected(usize),
+    /// Any window of a recording's app, helper processes included, found by name.
+    App(MicApp),
+}
+
+/// The recording's meeting apps for a snapshot: its triggers, then meeting apps still on the
+/// microphone, each with the name its windows carry.
+fn snapshot_apps(triggers: &[String], mic: &[MicApp]) -> Vec<MicApp> {
+    let mut apps: Vec<MicApp> = Vec::new();
+    let named = |id: &str| {
+        let name = mic
+            .iter()
+            .find(|app| app.id == id)
+            .map(|app| app.name.trim().to_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| {
+                crate::meeting::automation::apps::display_name(&MicApp::new(id, ""))
+            });
+        MicApp::new(id, name)
+    };
+    let mic_meeting_apps = mic
+        .iter()
+        .filter(|app| is_meeting_capable(app) && !crate::meeting::automation::apps::is_own(app))
+        .map(|app| app.id.as_str());
+    for id in triggers.iter().map(String::as_str).chain(mic_meeting_apps) {
+        let id = id.trim();
+        if !id.is_empty() && !apps.iter().any(|app| app.id == id) {
+            apps.push(named(id));
+        }
+    }
+    apps
+}
+
+/// A shared screen first, then a window in a call, then the recording's apps as inspected,
+/// then any window of those apps, then every other meeting window. Teams hides its call from
+/// accessibility while it is not the front app, and a browser on another Space reports no
+/// window, so no single inspection can be trusted to point at the meeting.
+fn snapshot_targets(inspections: &[Inspection], apps: &[MicApp]) -> Vec<SnapshotTarget> {
+    let recorded = |inspection: &Inspection| apps.iter().any(|app| app.id == inspection.app.id);
+    let mut order: Vec<usize> = (0..inspections.len()).collect();
+    order.sort_by_key(|&index| {
+        let inspection = &inspections[index];
+        std::cmp::Reverse((
+            inspection.remote_screen_share,
+            inspection.active_call,
+            recorded(inspection),
+            inspection.window_title.is_some(),
+        ))
+    });
+    let (first, rest): (Vec<usize>, Vec<usize>) = order.into_iter().partition(|&index| {
+        let inspection = &inspections[index];
+        inspection.remote_screen_share || inspection.active_call || recorded(inspection)
+    });
+    first
+        .into_iter()
+        .map(SnapshotTarget::Inspected)
+        .chain(
+            apps.iter()
+                .filter(|app| !app.name.trim().is_empty())
+                .cloned()
+                .map(SnapshotTarget::App),
+        )
+        .chain(rest.into_iter().map(SnapshotTarget::Inspected))
+        .collect()
+}
+
+fn window_not_found_message(inspections: &[Inspection], apps: &[MicApp]) -> String {
+    let name = apps
+        .iter()
+        .map(|app| app.name.trim())
+        .chain(
+            inspections
+                .iter()
+                .map(|inspection| inspection.app.name.trim()),
+        )
+        .find(|name| !name.is_empty());
+    match name {
+        Some(name) => format!("couldn't find the {name} meeting window"),
+        None => "couldn't find a meeting window".to_owned(),
+    }
 }
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -244,9 +353,15 @@ impl DetectMeetingApps {
 fn mic_apps() -> Result<Vec<MicApp>, String> {
     anlg_detect::list_mic_using_apps()
         .map(|apps| {
-            apps.into_iter()
-                .map(|app| MicApp::new(app.id, app.name))
-                .collect()
+            let mut converted: Vec<MicApp> = Vec::new();
+            for app in apps.into_iter().map(|app| {
+                crate::meeting::automation::apps::canonical(MicApp::new(app.id, app.name))
+            }) {
+                if !converted.iter().any(|known| known.id == app.id) {
+                    converted.push(app);
+                }
+            }
+            converted
         })
         .map_err(|error| error.to_string())
 }
@@ -279,6 +394,13 @@ impl MeetingApps for DetectMeetingApps {
         self.run(|| {
             let ids = mic_apps()?.into_iter().map(|app| app.id).collect();
             Ok(anlg_detect::capture_meeting_chat_messages(ids))
+        })
+    }
+
+    fn active_speakers(&self) -> Reply<Vec<anlg_detect::MeetingActiveSpeakers>> {
+        self.run(|| {
+            let ids: Vec<String> = mic_apps()?.into_iter().map(|app| app.id).collect();
+            Ok(anlg_detect::inspect_meeting_active_speakers(&ids))
         })
     }
 
@@ -318,6 +440,57 @@ impl MeetingApps for DetectMeetingApps {
         })
     }
 
+    fn capture_window_now(&self, triggers: Vec<String>) -> Reply<ScreenShare> {
+        self.run(move || {
+            let inspections = anlg_detect::inspect_meeting_accessibility();
+            let mic = mic_apps().unwrap_or_default();
+            let apps = snapshot_apps(&triggers, &mic);
+            let mut not_found = true;
+            let mut last_error = None;
+            for target in snapshot_targets(&inspections, &apps) {
+                let (captured, platform) = match &target {
+                    SnapshotTarget::Inspected(index) => {
+                        let inspection = &inspections[*index];
+                        (
+                            anlg_detect::capture_meeting_window(
+                                inspection.pid,
+                                inspection.window_title.as_deref(),
+                            ),
+                            Some(inspection.platform.clone()),
+                        )
+                    }
+                    SnapshotTarget::App(app) => (
+                        anlg_detect::capture_app_meeting_window(&app.name),
+                        inspections
+                            .iter()
+                            .find(|inspection| inspection.app.id == app.id)
+                            .map(|inspection| inspection.platform.clone()),
+                    ),
+                };
+                match captured {
+                    Ok(image) => {
+                        let (jpeg, width, height) = anlg_detect::encode_capture_jpeg(&image)?;
+                        return Ok(ScreenShare {
+                            platform,
+                            jpeg: Some(jpeg),
+                            width,
+                            height,
+                        });
+                    }
+                    Err(error) => {
+                        tracing::debug!(?target, %error, "snapshot candidate not captured");
+                        not_found &= error == WINDOW_NOT_FOUND;
+                        last_error = Some(error);
+                    }
+                }
+            }
+            match last_error {
+                Some(error) if !not_found => Err(error),
+                _ => Err(window_not_found_message(&inspections, &apps)),
+            }
+        })
+    }
+
     fn screen_recording_denied(&self) -> bool {
         #[cfg(target_os = "macos")]
         {
@@ -336,5 +509,111 @@ impl MeetingApps for DetectMeetingApps {
 
     fn open_url(&self, url: &str) -> Result<(), String> {
         crate::platform::os::open(url).map_err(|error| error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inspection(id: &str, name: &str, pid: i32, call: bool, title: Option<&str>) -> Inspection {
+        Inspection {
+            active_call: call,
+            app: MeetingApp {
+                id: id.into(),
+                name: name.into(),
+            },
+            pid,
+            platform: MeetingPlatform::Unknown,
+            surface: MeetingSurface::Native,
+            accessibility_trusted: true,
+            window_title: title.map(Into::into),
+            remote_screen_share: false,
+            warnings: Vec::new(),
+        }
+    }
+
+    const TEAMS: &str = "com.microsoft.teams2";
+    const CHROME: &str = "com.google.Chrome";
+
+    #[test]
+    fn teams_in_the_background_is_tried_before_idle_browsers() {
+        // What the probe saw mid-call: Teams not in front reports no call and no title, and a
+        // second Chrome process with no windows came last, so the old max_by_key picked it.
+        let inspections = [
+            inspection(TEAMS, "Microsoft Teams", 2441, false, None),
+            inspection(CHROME, "Google Chrome", 4277, false, None),
+            inspection(CHROME, "Google Chrome", 44066, false, None),
+        ];
+        let apps = snapshot_apps(
+            &[TEAMS.to_owned()],
+            &[MicApp::new(TEAMS, "Microsoft Teams")],
+        );
+        assert_eq!(
+            snapshot_targets(&inspections, &apps),
+            vec![
+                SnapshotTarget::Inspected(0),
+                SnapshotTarget::App(MicApp::new(TEAMS, "Microsoft Teams")),
+                SnapshotTarget::Inspected(1),
+                SnapshotTarget::Inspected(2),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_call_or_shared_screen_comes_first() {
+        let mut sharing = inspection(CHROME, "Google Chrome", 7, false, Some("Meet"));
+        sharing.remote_screen_share = true;
+        let inspections = [
+            inspection(TEAMS, "Microsoft Teams", 1, false, None),
+            inspection("us.zoom.xos", "zoom.us", 2, true, Some("Zoom Meeting")),
+            sharing,
+        ];
+        let apps = snapshot_apps(&[TEAMS.to_owned()], &[]);
+        assert_eq!(
+            snapshot_targets(&inspections, &apps),
+            vec![
+                SnapshotTarget::Inspected(2),
+                SnapshotTarget::Inspected(1),
+                SnapshotTarget::Inspected(0),
+                SnapshotTarget::App(MicApp::new(TEAMS, "Microsoft Teams")),
+            ]
+        );
+    }
+
+    #[test]
+    fn without_inspections_the_recording_apps_are_captured_by_name() {
+        let mic = [
+            MicApp::new(CHROME, "Google Chrome"),
+            MicApp::new("com.example.Notes", "Notes"),
+        ];
+        let apps = snapshot_apps(&[TEAMS.to_owned()], &mic);
+        assert_eq!(
+            apps,
+            vec![
+                MicApp::new(TEAMS, "Microsoft Teams"),
+                MicApp::new(CHROME, "Google Chrome"),
+            ]
+        );
+        assert_eq!(
+            snapshot_targets(&[], &apps),
+            vec![
+                SnapshotTarget::App(MicApp::new(TEAMS, "Microsoft Teams")),
+                SnapshotTarget::App(MicApp::new(CHROME, "Google Chrome")),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_error_names_the_meeting_app() {
+        let apps = snapshot_apps(&[TEAMS.to_owned()], &[]);
+        assert_eq!(
+            window_not_found_message(&[], &apps),
+            "couldn't find the Microsoft Teams meeting window"
+        );
+        assert_eq!(
+            window_not_found_message(&[], &[]),
+            "couldn't find a meeting window"
+        );
     }
 }

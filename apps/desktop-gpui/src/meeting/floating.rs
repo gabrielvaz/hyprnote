@@ -143,6 +143,28 @@ pub fn bubbles(
     bubbles
 }
 
+/// Unlocked fork: the newest stored transcript lines as bubbles, for a batch recording whose
+/// audio is transcribed in ~1-minute chunks while it runs.
+pub(crate) fn stored_bubbles(lines: Vec<crate::editor::transcript::StoredLine>) -> Vec<Bubble> {
+    let start = lines.len().saturating_sub(BUBBLE_LIMIT);
+    let mut bubbles: Vec<Bubble> = lines
+        .into_iter()
+        .skip(start)
+        .map(|line| Bubble {
+            id: line.id,
+            speaker: line.label.into(),
+            text: line.text.into(),
+            is_self: line.is_self,
+            start_ms: line.start_ms,
+            end_ms: line.end_ms,
+            overlaps_previous: false,
+            overlaps_next: false,
+        })
+        .collect();
+    mark_overlaps(&mut bubbles);
+    bubbles
+}
+
 fn anonymous(key: &SegmentKey) -> SegmentKey {
     SegmentKey {
         speaker_human_id: None,

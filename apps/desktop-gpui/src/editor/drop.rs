@@ -75,9 +75,70 @@ pub fn attachable(paths: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Text that is only existing file paths (one per line, plain or `file://`), as screenshot
+/// tools and Finder copy them; `None` for any other text.
+pub fn copied_files(text: &str) -> Option<Vec<PathBuf>> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.is_empty() || lines.len() > 20 {
+        return None;
+    }
+    let mut paths = Vec::new();
+    for line in lines {
+        let raw = match line.strip_prefix("file://") {
+            Some(rest) => percent_decode(rest),
+            None => line.to_owned(),
+        };
+        let path = PathBuf::from(raw);
+        if !path.is_absolute() || !path.is_file() {
+            return None;
+        }
+        paths.push(path);
+    }
+    Some(paths)
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(byte) = u8::from_str_radix(&text[i + 1..i + 3], 16)
+        {
+            out.push(byte);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copied_file_paths_are_files_and_other_text_is_not() {
+        let dir = std::env::temp_dir().join(format!("anarlog-copied-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Screenshot at 15.36.07.png");
+        std::fs::write(&file, b"png").unwrap();
+        let plain = file.display().to_string();
+        assert_eq!(copied_files(&plain), Some(vec![file.clone()]));
+        let url = format!("file://{}", plain.replace(' ', "%20"));
+        assert_eq!(copied_files(&url), Some(vec![file.clone()]));
+        assert_eq!(copied_files("hello world"), None);
+        assert_eq!(copied_files(&format!("{plain}\nnot a path")), None);
+        assert_eq!(copied_files("/no/such/file.png"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn audio_drops_follow_shipping_types_and_leave_the_rest_to_attach() {

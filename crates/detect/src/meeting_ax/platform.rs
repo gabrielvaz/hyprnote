@@ -7,7 +7,7 @@ use cidre::ns;
 
 use super::{
     AxNode, MeetingApp, MeetingPlatform, MeetingSurface, is_platform_active_call_control,
-    is_platform_meeting_control, node_has_positive_bounds, node_labels,
+    is_platform_meeting_control, is_teams_leave_label, node_has_positive_bounds, node_labels,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -327,7 +327,7 @@ pub(super) fn is_browser_active_call_control(platform: &MeetingPlatform, node: &
         )
         && node.enabled != Some(false)
         && node_has_positive_bounds(node)
-        && node_labels(node).any(|label| label.trim().eq_ignore_ascii_case("leave"))
+        && node_labels(node).any(is_teams_leave_label)
 }
 
 pub(super) fn classify_browser_context(

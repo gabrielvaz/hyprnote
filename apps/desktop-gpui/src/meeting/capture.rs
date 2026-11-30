@@ -35,6 +35,9 @@ pub struct CaptureConfig {
     pub retention: Retention,
     pub memo: String,
     pub recovery: Option<RecoveryResolver>,
+    /// Unlocked fork: the live transcript is a preview; once capture ends, the recording is
+    /// transcribed again with the selected batch provider and replaces it.
+    pub final_pass: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +74,8 @@ pub struct CaptureUpdate {
     pub degraded: Option<DegradedError>,
     pub stalled: bool,
     pub provider: Arc<str>,
+    /// The capture's live transcript is a preview for a batch pass after it ends.
+    pub final_pass: bool,
 }
 
 #[derive(Clone)]
@@ -81,6 +86,41 @@ struct RepairContext {
     directory: PathBuf,
     started: u64,
     job: Arc<tokio::sync::Mutex<()>>,
+    /// Unlocked fork: failed transcription attempts per recovery chunk during this capture.
+    attempts: Arc<Mutex<std::collections::HashMap<String, u32>>>,
+}
+
+/// Unlocked fork: how often a chunk is tried during a recording before later chunks stop
+/// waiting on it. A skipped chunk keeps its audio and gets one more try when recording ends.
+const MAX_CHUNK_ATTEMPTS: u32 = 3;
+/// A chunk is a minute of audio; a run past this is stuck, not slow.
+const CHUNK_TIMEOUT: Duration = Duration::from_secs(180);
+
+impl RepairContext {
+    fn skipped(&self, chunk: &str) -> bool {
+        self.attempts
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(chunk)
+            .is_some_and(|attempts| *attempts >= MAX_CHUNK_ATTEMPTS)
+    }
+
+    fn failed(&self, chunk: &str) -> u32 {
+        let mut attempts = self
+            .attempts
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let count = attempts.entry(chunk.to_owned()).or_default();
+        *count += 1;
+        *count
+    }
+
+    fn succeeded(&self, chunk: &str) {
+        self.attempts
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(chunk);
+    }
 }
 
 struct State {
@@ -112,6 +152,7 @@ struct State {
     live_active: Option<bool>,
     degraded: Option<DegradedError>,
     provider: Arc<str>,
+    final_pass: bool,
 }
 
 impl Default for State {
@@ -145,6 +186,7 @@ impl Default for State {
             live_active: None,
             degraded: None,
             provider: "".into(),
+            final_pass: false,
         }
     }
 }
@@ -730,6 +772,7 @@ impl CaptureService {
             degraded: state.degraded.clone(),
             stalled,
             provider: state.provider.clone(),
+            final_pass: state.final_pass,
         }
     }
 }
@@ -775,6 +818,7 @@ async fn start(
         state.requested_live = None;
         state.live_active = None;
         state.degraded = None;
+        state.final_pass = false;
         state.amplitude = (0, 0);
         state.revision += 1;
     }
@@ -872,6 +916,7 @@ async fn start(
         state.persistence = Some(persistence);
         state.retention = config.retention;
         state.provider = config.provider.as_str().into();
+        state.final_pass = config.final_pass;
         state.capture_start = Instant::now();
         state.activity = Some(activity);
         state.repair = Some(RepairContext {
@@ -880,6 +925,7 @@ async fn start(
             directory,
             started,
             job: Arc::new(tokio::sync::Mutex::new(())),
+            attempts: Default::default(),
         });
         state.changes.clear();
         state.history.clear();
@@ -902,10 +948,15 @@ async fn start(
                     break;
                 }
             }
-            let result = match repair_once(&background_runtime, &background_state).await {
+            let result = match repair_once(&background_runtime, &background_state, false).await {
                 Ok(()) => release_chunks(&background_state, false).await,
                 error => error,
             };
+            if let Err(error) = &result
+                && matches!(error, ServiceError::Cancelled)
+            {
+                tracing::debug!("capture_chunk_repair_cancelled");
+            }
             if let Err(error) = result
                 && !matches!(error, ServiceError::Cancelled)
             {
@@ -1164,7 +1215,7 @@ async fn finish(
         );
         return Err(failure(error));
     }
-    if let Err(error) = repair_once(runtime, shared).await {
+    if let Err(error) = repair_once(runtime, shared, true).await {
         if !matches!(error, ServiceError::Cancelled) {
             let stage = if batch { "provider" } else { "batch_repair" };
             emit_capture_finish_events(
@@ -1243,8 +1294,16 @@ async fn finish(
     Ok(())
 }
 
-async fn repair_once(runtime: &RuntimeHandle, shared: &Arc<Mutex<State>>) -> Result<()> {
-    let (repair, resolver, session, transcript, persistence, through) = {
+/// Transcribes the capture's finished recovery chunks, oldest first. Unlocked fork: a failing
+/// chunk no longer stops the pass; later chunks go on, and the failing one is retried on later
+/// passes up to `MAX_CHUNK_ATTEMPTS` before it is skipped (logged) for the rest of the
+/// recording. `settle` (the recording ended) gives skipped chunks one last try.
+async fn repair_once(
+    runtime: &RuntimeHandle,
+    shared: &Arc<Mutex<State>>,
+    settle: bool,
+) -> Result<()> {
+    let (repair, resolver, session, transcript, persistence, through, batch) = {
         let mut state = shared.lock().unwrap_or_else(|poison| poison.into_inner());
         let stalled = state.phase == Phase::Listening
             && state.audible.elapsed() < Duration::from_secs(45)
@@ -1282,6 +1341,7 @@ async fn repair_once(runtime: &RuntimeHandle, shared: &Arc<Mutex<State>>) -> Res
             transcript,
             persistence,
             state.repair_through,
+            state.batch,
         )
     };
     let _job = repair.job.lock().await;
@@ -1294,30 +1354,65 @@ async fn repair_once(runtime: &RuntimeHandle, shared: &Arc<Mutex<State>>) -> Res
     let generation = repair.recovery.generation();
     let store = TranscriptStore(runtime.clone());
     let mut recovered_through = 0;
+    let mut tried = std::collections::HashSet::new();
+    let mut first_error: Option<ServiceError> = None;
     loop {
-        let chunks = page(&repair.directory, repair.started).await?;
-        if chunks.is_empty() {
+        let pending: Vec<_> = page(&repair.directory, repair.started)
+            .await?
+            .into_iter()
+            .filter(|chunk| !tried.contains(&chunk.id) && (settle || !repair.skipped(&chunk.id)))
+            .collect();
+        if pending.is_empty() {
             break;
         }
-        for chunk in chunks {
+        for chunk in pending {
+            let id = chunk.id.clone();
+            tried.insert(id.clone());
             let gap = chunk_interval(&chunk, repair.started as i64);
             let end = gap.end.max(0) as u64;
             persistence.flush().await?;
-            repair
-                .recovery
-                .repair(
+            let attempt = tokio::time::timeout(
+                CHUNK_TIMEOUT,
+                repair.recovery.repair_chunk(
                     &store,
                     session.clone(),
                     transcript.clone(),
                     chunk,
                     vec![gap],
                     &resolver,
-                )
-                .await?;
-            recovered_through = recovered_through.max(end);
+                    // A batch capture transcribes every chunk; an incident can't stale one.
+                    !batch,
+                ),
+            )
+            .await
+            .unwrap_or_else(|_| {
+                Err(failure(
+                    "Transcribing a minute of audio timed out; it is kept and retried.",
+                ))
+            });
+            match attempt {
+                Ok(()) => {
+                    repair.succeeded(&id);
+                    recovered_through = recovered_through.max(end);
+                }
+                Err(ServiceError::Cancelled) => return Err(ServiceError::Cancelled),
+                Err(error) => {
+                    let attempts = repair.failed(&id);
+                    if attempts >= MAX_CHUNK_ATTEMPTS && !settle {
+                        tracing::warn!(chunk = %id, attempts, %error, "capture_chunk_skipped_until_recording_ends");
+                    } else {
+                        tracing::warn!(chunk = %id, attempts, %error, "capture_chunk_transcription_failed");
+                    }
+                    first_error.get_or_insert(error);
+                }
+            }
         }
     }
     let mut state = shared.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(error) = first_error {
+        // Later chunks went on; the failed one stays on disk for a retry (or recovery).
+        return Err(error);
+    }
     if recovered_through > through && repair.recovery.generation() == generation {
         state.incomplete = false;
         state.error = None;

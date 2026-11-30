@@ -13,11 +13,10 @@ use gpui::{
 
 use super::controller::Phase;
 use crate::meeting::{
-    floating::{
-        ACCENT, COMPACT_HEIGHT, EXPANDED_PADDING, HANDLE_RESERVED, INSET, container_size, icon,
-    },
+    floating::{COMPACT_HEIGHT, EXPANDED_PADDING, HANDLE_RESERVED, INSET, container_size, icon},
     widgets::{dancing_bars, spinner},
 };
+use crate::platform::windows::{Frame, FrameWindow};
 use crate::ui::a11y::Accessible;
 
 /// Round buttons in the capsule.
@@ -80,7 +79,8 @@ impl Panel {
     /// The transcript line's placeholder while no words have arrived.
     pub fn placeholder(&self) -> &'static str {
         if self.preview_unavailable {
-            "Live preview is unavailable. Your text will appear when you finish."
+            // Not an error: the selected model only transcribes when the dictation ends.
+            "Your text will appear when you finish."
         } else if !self.preview_enabled {
             "Enable Live transcript preview in Settings → Dictation to see words as you speak."
         } else {
@@ -106,6 +106,33 @@ pub fn size(expanded: bool) -> Size<gpui::Pixels> {
     }
 }
 
+/// The panel's next native frame (bottom-left origin, y up): same bottom edge and horizontal
+/// center, scaled from the viewport to the wanted size, kept below the screen's top.
+pub fn grow_from_bottom(
+    frame: Frame,
+    viewport: Size<gpui::Pixels>,
+    wanted: Size<gpui::Pixels>,
+    visible: Frame,
+) -> Frame {
+    let scale = |native: f32, from: gpui::Pixels, to: gpui::Pixels| {
+        let from = from.as_f32();
+        if from > 0. {
+            native * to.as_f32() / from
+        } else {
+            to.as_f32()
+        }
+    };
+    let width = scale(frame.width, viewport.width, wanted.width);
+    let height = scale(frame.height, viewport.height, wanted.height);
+    let top = visible.y + visible.height;
+    Frame {
+        x: frame.x + (frame.width - width) / 2.,
+        y: frame.y.min(top - height),
+        width,
+        height,
+    }
+}
+
 pub enum BarEvent {
     Cancel,
     Finish,
@@ -114,6 +141,8 @@ pub enum BarEvent {
 
 pub struct DictationBar {
     panel: Panel,
+    /// The native frame on macOS, resized with the pill's bottom edge fixed so it stays put.
+    native: Option<std::rc::Rc<dyn FrameWindow>>,
     hovered: Option<&'static str>,
     pinned: bool,
     scroll: ScrollHandle,
@@ -125,10 +154,17 @@ impl DictationBar {
     pub fn new(panel: Panel) -> Self {
         Self {
             panel,
+            native: None,
             hovered: None,
             pinned: true,
             scroll: ScrollHandle::new(),
         }
+    }
+
+    /// Resizes through the native frame so the pill keeps its place on screen.
+    pub fn with_native(mut self, native: Option<Box<dyn FrameWindow>>) -> Self {
+        self.native = native.map(std::rc::Rc::from);
+        self
     }
 
     pub fn set(&mut self, panel: Panel, cx: &mut Context<Self>) {
@@ -298,7 +334,7 @@ impl DictationBar {
         } else {
             0.
         };
-        let accent: Hsla = rgb(ACCENT).into();
+        let accent: Hsla = rgb(crate::ui::theme::ACCENT_PRIMARY).into();
         let cancel = self
             .round_button(
                 "dictation-cancel",
@@ -375,8 +411,22 @@ impl Render for DictationBar {
         let style = style();
         let expanded = self.panel.expanded;
         let container = size(expanded);
-        if window.viewport_size() != container {
-            window.defer(cx, move |window, _| window.resize(container));
+        let viewport = window.viewport_size();
+        if viewport != container {
+            match self.native.clone() {
+                // AppKit's content resize keeps the top edge, which would drop the pill when
+                // the preview collapses and push it off screen when it expands. Grow upward
+                // from the pill instead, outside this update (AppKit reports it synchronously).
+                Some(native) => {
+                    if let (Ok(frame), Ok(visible)) = (native.frame(), native.visible_frame()) {
+                        let next = grow_from_bottom(frame, viewport, container, visible);
+                        if next != frame {
+                            cx.spawn(async move |_, _| native.set_frame(next)).detach();
+                        }
+                    }
+                }
+                None => window.defer(cx, move |window, _| window.resize(container)),
+            }
         }
         let width = container.width - px(INSET * 2.);
         let body = container.height - px(INSET * 2. + HANDLE_RESERVED);
@@ -447,5 +497,36 @@ impl Render for DictationBar {
                             .child(controls),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_panel_grows_upward_from_the_pill_and_collapses_back_to_it() {
+        let visible = Frame {
+            x: 0.,
+            y: 0.,
+            width: 1440.,
+            height: 900.,
+        };
+        let pill = Frame {
+            x: 600.,
+            y: 8.,
+            width: 200.,
+            height: 50.,
+        };
+        let (compact, expanded) = (size(false), size(true));
+        let open = grow_from_bottom(pill, compact, expanded, visible);
+        assert_eq!(open.y, pill.y);
+        assert_eq!(open.x + open.width / 2., pill.x + pill.width / 2.);
+        assert!(open.height > pill.height);
+        assert_eq!(grow_from_bottom(open, expanded, compact, visible), pill);
+        // Near the top of the screen it moves down only as far as it must.
+        let high = Frame { y: 880., ..pill };
+        let open = grow_from_bottom(high, compact, expanded, visible);
+        assert_eq!(open.y + open.height, 900.);
     }
 }

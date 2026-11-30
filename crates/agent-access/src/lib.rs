@@ -656,13 +656,16 @@ async fn load_speakers(
         })?
         .into_iter()
         .collect::<std::collections::HashMap<_, _>>();
+    let user_display_name = user_display_name(pool).await;
 
     Ok(human_ids
         .into_iter()
         .map(|human_id| {
-            let name = names
-                .get(&human_id)
-                .cloned()
+            let is_self = self_human_id.as_deref() == Some(human_id.as_str());
+            let name = user_display_name
+                .clone()
+                .filter(|_| is_self)
+                .or_else(|| names.get(&human_id).cloned())
                 .or_else(|| {
                     meeting
                         .participants
@@ -672,12 +675,29 @@ async fn load_speakers(
                 })
                 .unwrap_or_default();
             Speaker {
-                is_self: self_human_id.as_deref() == Some(human_id.as_str()),
+                is_self,
                 human_id,
                 name,
             }
         })
         .collect())
+}
+
+/// Unlocked fork: the "Your name" setting names the recording user, whose microphone
+/// speech in calls the transcript renderer labels with it.
+async fn user_display_name(pool: &SqlitePool) -> Option<String> {
+    sqlx::query_scalar::<_, Option<String>>(
+        "SELECT json_extract(value_json, '$') FROM app_settings
+         WHERE id = 'user_display_name' AND json_valid(value_json)
+           AND json_type(value_json) = 'text'",
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .flatten()
+    .map(|name| name.trim().to_owned())
+    .filter(|name| !name.is_empty())
 }
 
 impl Meeting {
@@ -1177,7 +1197,22 @@ mod tests {
         );
         let markdown = export.to_markdown();
         assert!(
-            markdown.ends_with("## Transcript\n\nSpeaker 1: Hello there\n\nAlice: Hi"),
+            markdown.ends_with("## Transcript\n\nMe: Hello there\n\nAlice: Hi"),
+            "{markdown}"
+        );
+
+        sqlx::query(
+            "INSERT INTO app_settings (id, value_json) VALUES ('user_display_name', '\"Alex\"')",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        let markdown = get_meeting_export(db.pool(), "meeting-1".to_string())
+            .await
+            .unwrap()
+            .to_markdown();
+        assert!(
+            markdown.ends_with("## Transcript\n\nAlex: Hello there\n\nAlice: Hi"),
             "{markdown}"
         );
     }

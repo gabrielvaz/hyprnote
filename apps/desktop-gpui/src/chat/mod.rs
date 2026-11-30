@@ -77,6 +77,8 @@ struct Queued {
     id: u64,
     text: String,
     refs: Vec<ContextRef>,
+    /// Instructions sent with this message only (see `ChatView::directives`).
+    directive: Option<String>,
 }
 
 /// Unsent drafts per chat, like shipping's `DraftCache`: the 50 most recent are kept.
@@ -168,6 +170,17 @@ pub struct ChatView {
     /// dropped like shipping's.
     voice_generation: u64,
     toast: Option<(voice::Tone, &'static str, u64)>,
+    /// Unlocked fork: the conversation each note (and the general chat) showed last.
+    threads: state::Threads,
+    /// Unlocked fork: when "What did I miss?" last ran for each note, this app session.
+    missed: std::collections::HashMap<SessionId, chrono::DateTime<Utc>>,
+    /// Unlocked fork: per user message, extra instructions appended to that turn's system
+    /// prompt, so the chat shows the short question while the model gets the details.
+    directives: std::collections::HashMap<String, String>,
+    /// Unlocked fork: the "Stop recording?" confirmation from the button beside the bar.
+    confirm_stop: bool,
+    /// The record button is hovered: while recording its waveform turns into a stop square.
+    record_hovered: bool,
     focus: FocusHandle,
     scroll: BottomAnchor,
     load: CancellationToken,
@@ -252,6 +265,11 @@ impl ChatView {
             recording: None,
             voice_generation: 0,
             toast: None,
+            threads: Default::default(),
+            missed: Default::default(),
+            directives: Default::default(),
+            confirm_stop: false,
+            record_hovered: false,
             focus: cx.focus_handle(),
             scroll: BottomAnchor::new(true),
             load: CancellationToken::new(),
@@ -343,10 +361,73 @@ impl ChatView {
     /// Called after each workspace navigation.
     pub fn set_route(&mut self, route: Route, cx: &mut Context<Self>) {
         let mode = self.mode.after_navigation(&self.route, &route);
-        self.context = state::context_session(self.context.take(), &route);
+        let previous = self.context.take();
+        self.context = state::context_session(previous.clone(), &route);
         self.route = route;
         self.set_mode(mode, cx);
+        if self.context != previous {
+            self.threads
+                .remember(previous, self.group.clone(), &self.draft_key);
+            self.show_context_thread(cx);
+        }
         cx.notify();
+    }
+
+    /// Unlocked fork: shows the attached note's own conversation (or the general chat's), so
+    /// a new note starts a new chat instead of continuing the previous note's.
+    fn show_context_thread(&mut self, cx: &mut Context<Self>) {
+        match self.threads.resolve(&self.context) {
+            state::Thread::Group(group) => {
+                if self.group.as_ref() != Some(&group) {
+                    self.select_group(group, cx);
+                }
+            }
+            state::Thread::New(key) => {
+                if self.group.is_some() || self.draft_key != key {
+                    self.open_new(key, cx);
+                }
+            }
+            state::Thread::Lookup => {
+                self.open_new(uuid::Uuid::new_v4().to_string(), cx);
+                if let Some(session) = self.context.clone() {
+                    self.lookup_thread(session, cx);
+                }
+            }
+        }
+    }
+
+    /// Opens the note's most recent saved conversation. Messages sent meanwhile wait for it
+    /// (like a loading history), so they join that conversation instead of starting another.
+    fn lookup_thread(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        self.load.cancel();
+        self.load = CancellationToken::new();
+        self.loading = true;
+        let load = self.load.clone();
+        let reply = store::session_thread(&self.runtime, session.clone(), load.clone());
+        cx.spawn(async move |this, cx| {
+            let result = async { reply?.receive().await }.await;
+            let _ = this.update(cx, |this, cx| {
+                if load.is_cancelled() || this.context.as_ref() != Some(&session) {
+                    return;
+                }
+                this.loading = false;
+                match result {
+                    Ok(Some(group)) if this.group.is_none() && this.entries.is_empty() => {
+                        this.group = Some(group.clone());
+                        if this.composer.read(cx).has_content() {
+                            this.draft_key = group.to_string();
+                        } else {
+                            this.switch_draft(group.to_string(), cx);
+                        }
+                        this.scroll.pin();
+                        this.load_history(group, cx);
+                    }
+                    _ => this.send_queued(cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Keeps the current draft for this chat and shows the draft saved for `key`.
@@ -390,6 +471,10 @@ impl ChatView {
     }
 
     pub fn new_chat(&mut self, cx: &mut Context<Self>) {
+        self.open_new(uuid::Uuid::new_v4().to_string(), cx);
+    }
+
+    fn open_new(&mut self, key: String, cx: &mut Context<Self>) {
         self.dropped.clear();
         self.detach_run();
         self.cancel_voice(cx);
@@ -399,7 +484,7 @@ impl ChatView {
         self.entries.clear();
         self.history_open = false;
         self.scroll.pin();
-        self.switch_draft(uuid::Uuid::new_v4().to_string(), cx);
+        self.switch_draft(key, cx);
         cx.notify();
     }
 
@@ -551,6 +636,156 @@ impl ChatView {
             .unwrap_or(false)
     }
 
+    /// Unlocked fork: what the button beside the chat bar offers for the shown note (Record,
+    /// Resume, the live waveform with Stop, or Finalizing); `None` off a note.
+    pub(crate) fn record_control(&self, cx: &gpui::App) -> Option<crate::workspace::RecordControl> {
+        let workspace = match &self.note {
+            Some(_) => None,
+            None => self
+                .workspace
+                .read_with(cx, |workspace, cx| workspace.record_control(cx))
+                .ok()
+                .flatten(),
+        };
+        self.record_control_with(workspace, cx)
+    }
+
+    /// While the workspace renders it cannot be read again, so it hands its note's state in.
+    pub(crate) fn record_control_with(
+        &self,
+        workspace: Option<(SessionId, crate::workspace::RecordControl)>,
+        cx: &gpui::App,
+    ) -> Option<crate::workspace::RecordControl> {
+        let Route::Session(route) = &self.route else {
+            return None;
+        };
+        let (session, control) = match &self.note {
+            Some(note) => note.read_with(cx, |note, _| note.record_control()).ok()?,
+            None => workspace,
+        }?;
+        (&session == route).then_some(control)
+    }
+
+    /// Record and Resume start at once (Resume appends to the note's recording); Stop asks
+    /// first; Finalizing does nothing.
+    fn toggle_record(&mut self, cx: &mut Context<Self>) {
+        use crate::workspace::RecordControl;
+        match self.record_control(cx) {
+            Some(RecordControl::Recording) => {
+                self.confirm_stop = true;
+                cx.notify();
+            }
+            Some(RecordControl::Record | RecordControl::Resume) => {
+                if let Route::Session(session) = self.route.clone() {
+                    self.meeting(
+                        crate::contracts::MeetingIntent::Start {
+                            session_id: session,
+                        },
+                        cx,
+                    );
+                }
+            }
+            Some(RecordControl::Finalizing) | None => {}
+        }
+    }
+
+    fn hover_record(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.record_hovered != hovered {
+            self.record_hovered = hovered;
+            cx.notify();
+        }
+    }
+
+    fn close_stop_confirmation(&mut self, cx: &mut Context<Self>) {
+        self.confirm_stop = false;
+        cx.notify();
+    }
+
+    fn confirm_stop_recording(&mut self, cx: &mut Context<Self>) {
+        self.confirm_stop = false;
+        self.meeting(crate::contracts::MeetingIntent::Stop, cx);
+        cx.notify();
+    }
+
+    /// Recording runs in the main window, which handles the workspace's meeting events.
+    fn meeting(&self, intent: crate::contracts::MeetingIntent, cx: &mut Context<Self>) {
+        let workspace = self.workspace.clone();
+        cx.defer(move |cx| {
+            let _ = workspace.update(cx, |_, cx| {
+                cx.emit(crate::contracts::WorkspaceEvent::Meeting(intent))
+            });
+        });
+    }
+
+    /// Unlocked fork: "What did I miss?" summarizes the meeting since this note last asked,
+    /// or the last 3 minutes the first time. Without new speech in that window it answers
+    /// locally instead of calling the model.
+    fn what_did_i_miss(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.context.clone() else {
+            return;
+        };
+        if self.model_ready(cx) != Some(true) {
+            return;
+        }
+        let now = Utc::now();
+        let previous = self.missed.insert(session.clone(), now);
+        let since = previous.unwrap_or(now - chrono::Duration::minutes(MISSED_DEFAULT_MINUTES));
+        let refs = self.pending_refs(cx);
+        let live = self.live_transcript(cx);
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let span = crate::meeting::context::speech_span(&runtime, session.clone(), live).await;
+            let pending = crate::meeting::context::pending_audio_chunks(&runtime, session.clone())
+                .await
+                .unwrap_or(0);
+            let language = crate::meeting::config::preferences(&runtime)
+                .await
+                .map(|settings| settings.text("ai_language"))
+                .unwrap_or_default();
+            let _ = this.update(cx, |this, cx| {
+                let window = MissedWindow {
+                    since,
+                    now,
+                    first: previous.is_none(),
+                    span: span.ok().flatten(),
+                    pending,
+                    pt: MissedWindow::portuguese(&language),
+                };
+                // The next ask picks up where the transcript (not the clock) got to, and an
+                // ask that found nothing new leaves the window open for the retry.
+                if window.nothing_new() {
+                    match previous {
+                        Some(previous) => this.missed.insert(session, previous),
+                        None => this.missed.remove(&session),
+                    };
+                    this.answer_locally(MISSED_LABEL, window.nothing_new_reply(), cx);
+                } else {
+                    this.missed.insert(session, window.end());
+                    let directive = window.directive();
+                    this.submit_with(MISSED_LABEL.to_owned(), refs, Some(directive), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A question and its answer shown without the model; neither is saved.
+    fn answer_locally(&mut self, question: &str, answer: String, cx: &mut Context<Self>) {
+        for (user, text) in [(true, question.to_owned()), (false, answer)] {
+            let mut entry = Entry::new(ChatMessage {
+                id: uuid::Uuid::new_v4().to_string(),
+                user,
+                parts: vec![Display::Text(text)],
+                created_at: Some(Utc::now()),
+                refs: Vec::new(),
+            });
+            entry.persisted = false;
+            self.entries.push(entry);
+        }
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
     fn submit_draft(&mut self, cx: &mut Context<Self>) {
         let composer = self.composer.read(cx);
         let text = composer.text().trim().to_owned();
@@ -565,6 +800,16 @@ impl ChatView {
     }
 
     fn submit(&mut self, text: String, refs: Vec<ContextRef>, cx: &mut Context<Self>) {
+        self.submit_with(text, refs, None, cx)
+    }
+
+    fn submit_with(
+        &mut self,
+        text: String,
+        refs: Vec<ContextRef>,
+        directive: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         // Sending waits for the reply in progress and for the chat's history.
         if self.busy() || self.loading {
             self.next_queued += 1;
@@ -572,14 +817,21 @@ impl ChatView {
                 id: self.next_queued,
                 text,
                 refs,
+                directive,
             });
             cx.notify();
             return;
         }
-        self.send(text, refs, cx);
+        self.send(text, refs, directive, cx);
     }
 
-    fn send(&mut self, text: String, refs: Vec<ContextRef>, cx: &mut Context<Self>) {
+    fn send(
+        &mut self,
+        text: String,
+        refs: Vec<ContextRef>,
+        directive: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if text.len() > MAX_TEXT {
             self.phase = Phase::Failed("Message exceeds the size limit.".into());
             cx.notify();
@@ -592,6 +844,9 @@ impl ChatView {
             created_at: Some(Utc::now()),
             refs,
         };
+        if let Some(directive) = directive {
+            self.directives.insert(user.id.clone(), directive);
+        }
         self.entries.push(Entry::new(user.clone()));
         crate::telemetry::track("message_sent", &[]);
         self.start(user, None, cx);
@@ -675,7 +930,10 @@ impl ChatView {
         let title = state::fallback_title(&message_text(&request));
         let runtime = self.runtime.clone();
         let context = self.context.clone();
+        // Unlocked fork: the note this message was sent from, so the note reopens this chat.
+        let note = context.clone();
         let live = self.live_transcript(cx);
+        let directive = self.directives.get(&user.id).cloned();
         let refs = self.chat_refs();
         let observer = self.observer();
         let tool_context = self.tool_context(&user, cx);
@@ -685,7 +943,7 @@ impl ChatView {
             let mut saved = !created;
             let result = async {
                 if created {
-                    store::create_group(&runtime, group.clone(), title)?
+                    store::create_group(&runtime, group.clone(), title, context.clone())?
                         .receive()
                         .await?;
                     saved = true;
@@ -696,6 +954,7 @@ impl ChatView {
                     context,
                     live,
                     refs,
+                    directive,
                 ))?;
                 let system = cancel
                     .run_until_cancelled(prompt)
@@ -713,7 +972,9 @@ impl ChatView {
                 // The user row exists once the session starts streaming; its metadata keeps
                 // the mentions for later turns and reloads.
                 let reply = sent.await.map_err(failure)?;
-                if let Ok(metadata) = store::set_metadata(&runtime, user.id.clone(), &user.refs) {
+                if let Ok(metadata) =
+                    store::set_metadata(&runtime, user.id.clone(), &user.refs, note.as_ref())
+                {
                     let _ = metadata.receive().await;
                 }
                 reply
@@ -767,6 +1028,9 @@ impl ChatView {
         result: Result<Message>,
         cx: &mut Context<Self>,
     ) {
+        if !saved {
+            self.threads.unsaved(&group);
+        }
         if run != self.run {
             // A reply left running in the background was saved to the chat shown again since.
             if result.is_ok() && self.group.as_ref() == Some(&group) {
@@ -847,7 +1111,7 @@ impl ChatView {
     fn send_queued(&mut self, cx: &mut Context<Self>) {
         if self.phase == Phase::Ready && !self.loading && !self.queue.is_empty() {
             let next = self.queue.remove(0);
-            self.send(next.text, next.refs, cx);
+            self.send(next.text, next.refs, next.directive, cx);
         }
     }
 
@@ -1227,12 +1491,184 @@ fn message_text(message: &Message) -> String {
 
 /// The chat system prompt with shipping's context: the mentioned notes, then the current
 /// note, then the mentioned people, organizations and folders.
+/// Unlocked fork: the "What did I miss?" chip's visible question.
+const MISSED_LABEL: &str = "What did I miss?";
+/// The window the first "What did I miss?" in a note covers.
+const MISSED_DEFAULT_MINUTES: i64 = 3;
+
+/// The span "What did I miss?" covers: from the note's last use (or 3 minutes ago) to now.
+/// Unlocked fork: when the transcript lags behind the recording (batch transcription runs a
+/// minute or more behind), the window ends at the newest transcribed speech instead of now,
+/// and the answer says how far behind it is.
+struct MissedWindow {
+    since: chrono::DateTime<Utc>,
+    now: chrono::DateTime<Utc>,
+    first: bool,
+    /// The transcript's wall-clock start and its latest speech, in ms from that start.
+    span: Option<(i64, i64)>,
+    /// Finished minutes of audio still waiting for transcription.
+    pending: usize,
+    pt: bool,
+}
+
+/// A transcript further behind the clock than this is reported as lagging.
+const MISSED_LAG_MS: i64 = 90_000;
+
+impl MissedWindow {
+    fn portuguese(language: &str) -> bool {
+        let language = language.to_ascii_lowercase();
+        language.starts_with("pt") || language.contains("portug")
+    }
+
+    fn clock(at: chrono::DateTime<Utc>) -> String {
+        at.with_timezone(&chrono::Local).format("%H:%M").to_string()
+    }
+
+    /// `[MM:SS]` as the transcript marks its lines, from its start.
+    fn offset(&self, at: chrono::DateTime<Utc>) -> Option<String> {
+        let (started, _) = self.span?;
+        let ms = (at.timestamp_millis() - started).max(0);
+        Some(format!("[{:02}:{:02}]", ms / 60000, ms / 1000 % 60))
+    }
+
+    /// When the newest transcribed speech ends.
+    fn transcribed_through(&self) -> Option<chrono::DateTime<Utc>> {
+        let (started, latest) = self.span?;
+        chrono::DateTime::from_timestamp_millis(started.saturating_add(latest))
+    }
+
+    /// How far the transcript is behind the clock, when that's worth saying.
+    fn lag_ms(&self) -> Option<i64> {
+        let lag = (self.now - self.transcribed_through()?).num_milliseconds();
+        (lag > MISSED_LAG_MS).then_some(lag)
+    }
+
+    /// The window's end: now, or the newest transcribed speech when the transcript lags.
+    fn end(&self) -> chrono::DateTime<Utc> {
+        match (self.lag_ms(), self.transcribed_through()) {
+            (Some(_), Some(through)) => through,
+            _ => self.now,
+        }
+    }
+
+    /// The first ask covers the last 3 transcribed minutes; later ones start where the
+    /// previous ask's window ended.
+    fn start(&self) -> chrono::DateTime<Utc> {
+        if self.first && self.lag_ms().is_some() {
+            self.end() - chrono::Duration::minutes(MISSED_DEFAULT_MINUTES)
+        } else {
+            self.since
+        }
+    }
+
+    /// No transcript at all, or none of it ends after the window opens.
+    fn nothing_new(&self) -> bool {
+        match self.transcribed_through() {
+            None => true,
+            Some(through) => through <= self.start(),
+        }
+    }
+
+    fn nothing_new_reply(&self) -> String {
+        // Audio that is recorded but not transcribed yet is never "nothing said".
+        if self.pending > 0 {
+            return if self.pt {
+                "Transcrevendo os últimos minutos… Pergunte de novo em instantes.".into()
+            } else {
+                "Transcribing the last few minutes… Ask again in a moment.".into()
+            };
+        }
+        let since = Self::clock(self.since);
+        match (self.first, self.pt) {
+            (true, true) => format!(
+                "Nada foi dito nos últimos {MISSED_DEFAULT_MINUTES} minutos (desde {since})."
+            ),
+            (true, false) => format!(
+                "Nothing was said in the last {MISSED_DEFAULT_MINUTES} minutes (since {since})."
+            ),
+            (false, true) => format!("Nada novo desde {since}."),
+            (false, false) => format!("Nothing new since {since}."),
+        }
+    }
+
+    /// The sentence the answer opens with when the transcript lags behind the recording.
+    fn lag_notice(&self) -> Option<String> {
+        let lag = self.lag_ms()?;
+        let minutes = ((lag + 30_000) / 60_000).max(1);
+        let (from, to) = (Self::clock(self.start()), Self::clock(self.end()));
+        let pending = self.pending > 0;
+        Some(match (self.pt, pending) {
+            (true, true) => format!(
+                "A transcrição está cerca de {minutes} min atrasada (transcrevendo os últimos minutos…); aqui está o que foi dito das {from} às {to}."
+            ),
+            (true, false) => format!(
+                "A transcrição está cerca de {minutes} min atrasada; aqui está o que foi dito das {from} às {to}."
+            ),
+            (false, true) => format!(
+                "The transcript is about {minutes} minutes behind (transcribing the last few minutes…); here is what was said from {from} to {to}."
+            ),
+            (false, false) => format!(
+                "The transcript is about {minutes} minutes behind; here is what was said from {from} to {to}."
+            ),
+        })
+    }
+
+    /// The instructions sent with the question, in the user's AI language.
+    fn directive(&self) -> String {
+        let (start, end) = (self.start(), self.end());
+        let (since, until) = (Self::clock(start), Self::clock(end));
+        let marks = self.offset(start).zip(self.offset(end));
+        let lagging = self.lag_ms().is_some();
+        let notice = self.lag_notice();
+        if self.pt {
+            let range = match &marks {
+                Some((from, to)) => format!(
+                    " Na transcrição acima, isso corresponde às falas a partir de {from} até a marcação {to}."
+                ),
+                None => String::new(),
+            };
+            let until = if lagging {
+                format!("{until} (a fala mais recente já transcrita)")
+            } else {
+                format!("agora ({until})")
+            };
+            let notice = notice
+                .map(|notice| format!(" Comece a resposta exatamente com esta frase: \"{notice}\""))
+                .unwrap_or_default();
+            format!(
+                "## Pedido atual: \"O que eu perdi?\"\n\nO usuário se distraiu durante a reunião e quer saber o que perdeu. Resuma em tópicos curtos o que foi falado entre {since} e {until}.{range}{notice} Use o restante da transcrição apenas como contexto para entender referências; não resuma nada dito antes de {since}. Destaque decisões, perguntas dirigidas ao usuário e itens de ação, se houver. Se quase nada relevante foi dito nesse intervalo, diga isso em uma frase."
+            )
+        } else {
+            let range = match &marks {
+                Some((from, to)) => format!(
+                    " In the transcript above, that is the lines from {from} up to the {to} marker."
+                ),
+                None => String::new(),
+            };
+            let until = if lagging {
+                format!("{until} (the newest speech transcribed so far)")
+            } else {
+                format!("now ({until})")
+            };
+            let notice = notice
+                .map(|notice| {
+                    format!(" Begin your answer with exactly this sentence: \"{notice}\"")
+                })
+                .unwrap_or_default();
+            format!(
+                "## Current request: \"What did I miss?\"\n\nThe user looked away during the meeting and wants to catch up. Summarize in short bullet points what was said between {since} and {until}.{range}{notice} Use the rest of the transcript only as context for references; do not summarize anything said before {since}. Highlight decisions, questions addressed to the user, and action items, if any. If almost nothing relevant was said in this window, say so in one sentence."
+            )
+        }
+    }
+}
+
 fn system_prompt(
     services: AiViewServices,
     runtime: RuntimeHandle,
     current: Option<SessionId>,
     live: Option<Arc<[Arc<anlg_listener_core::LiveTranscriptSegment>]>>,
     refs: Vec<ContextRef>,
+    directive: Option<String>,
 ) -> futures::future::BoxFuture<'static, Result<Message>> {
     Box::pin(async move {
         let settings = crate::meeting::config::preferences(&services.ai.runtime).await?;
@@ -1284,6 +1720,7 @@ fn system_prompt(
                 blocks.push(text);
             }
         }
+        blocks.extend(directive);
         let text = blocks.join("\n\n");
         if text.len() > MAX_TEXT {
             return Err(failure("Meeting context exceeds the provider input limit."));

@@ -18,6 +18,31 @@ pub struct TranscriptStore(pub RuntimeHandle);
 pub struct SessionTranscript {
     pub segments: Vec<Arc<RenderedTranscriptSegment>>,
     pub transcripts: Vec<Transcript>,
+    /// The label the local user's microphone gets in calls; see [`self_speaker`].
+    pub self_label: String,
+}
+
+/// Unlocked fork: the renderer's id for the local user. With it, a recording that has
+/// both a microphone and a system-audio channel (a call) labels the microphone's
+/// unassigned speech with the "Your name" setting, or "You" when it is empty.
+pub const SELF_SPEAKER_ID: &str = "anarlog:local-user";
+
+/// The "Your name" setting as one `name` column; no row (or NULL) when unset.
+pub const USER_NAME_SQL: &str = "SELECT json_extract(value_json, '$') AS name FROM app_settings WHERE id = 'user_display_name' AND json_valid(value_json) AND json_type(value_json) = 'text'";
+
+/// Names the local user in `humans` and returns the label their microphone gets in calls.
+pub fn self_speaker(name: Option<&str>, humans: &mut Vec<RenderTranscriptHuman>) -> String {
+    match name.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) => {
+            humans.retain(|human| human.human_id != SELF_SPEAKER_ID);
+            humans.push(RenderTranscriptHuman {
+                human_id: SELF_SPEAKER_ID.into(),
+                name: name.into(),
+            });
+            name.to_owned()
+        }
+        None => "You".to_owned(),
+    }
 }
 
 #[derive(Clone)]
@@ -54,17 +79,19 @@ impl TranscriptStore {
                 "SELECT DISTINCT h.id AS human_id, h.name FROM humans h WHERE h.deleted_at IS NULL AND (EXISTS (SELECT 1 FROM session_participants p WHERE p.session_id = ? AND p.human_id = h.id AND p.deleted_at IS NULL) OR EXISTS (SELECT 1 FROM transcripts t, json_each(t.speaker_hints_json) j WHERE t.session_id = ? AND t.deleted_at IS NULL AND json_valid(j.value) AND json_valid(json_extract(j.value, '$.value')) AND json_extract(json_extract(j.value, '$.value'), '$.human_id') = h.id))".into(),
                 vec![json!(session), json!(session)],
             ).await.map_err(failure)?;
-            let humans = humans.into_iter().map(|row| serde_json::from_value::<RenderTranscriptHuman>(row).map_err(failure)).collect::<Result<Vec<_>>>()?;
+            let mut humans = humans.into_iter().map(|row| serde_json::from_value::<RenderTranscriptHuman>(row).map_err(failure)).collect::<Result<Vec<_>>>()?;
+            let user_name = services.executor.execute(USER_NAME_SQL.into(), vec![]).await.map_err(failure)?;
+            let self_label = self_speaker(user_name.first().and_then(|row| row["name"].as_str()), &mut humans);
             let inputs = transcripts.iter().map(Transcript::render_input).collect::<Result<Vec<_>>>()?;
             let segments = anlg_transcript::render_transcript_segments(RenderTranscriptRequest {
                 speaker_context: None,
                 preview: None,
                 transcripts: inputs,
                 participant_human_ids: Vec::new(),
-                self_human_id: None,
+                self_human_id: Some(SELF_SPEAKER_ID.into()),
                 humans,
             }).into_iter().map(Arc::new).collect();
-            Ok(SessionTranscript { segments, transcripts })
+            Ok(SessionTranscript { segments, transcripts, self_label })
         })
     }
 
@@ -482,7 +509,7 @@ pub(super) async fn save(services: &Services, snapshot: Transcript) -> Result<()
     Ok(())
 }
 
-fn save_statements(snapshot: &Transcript) -> Result<Vec<TransactionStatement>> {
+pub(super) fn save_statements(snapshot: &Transcript) -> Result<Vec<TransactionStatement>> {
     let words = serde_json::to_string(&snapshot.words).map_err(failure)?;
     let hints = serde_json::to_string(&snapshot.hints).map_err(failure)?;
     if words.len() + hints.len() > MAX_SNAPSHOT_BYTES {

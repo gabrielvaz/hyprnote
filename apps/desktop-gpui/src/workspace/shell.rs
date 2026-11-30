@@ -92,6 +92,8 @@ pub struct WorkspaceView {
     pub(super) deletions: Vec<super::undo_delete::Pending>,
     /// Shipping asks before deleting a multi-selection.
     pub(super) confirm_delete: Option<Arc<[SessionId]>>,
+    /// Unlocked fork: "Keep this short recording?" after a very short meeting recording.
+    pub(super) short_recordings: super::short_recording::ShortRecordings,
     automation_client: Option<super::automation_runner::AutomationClient>,
     pub(super) edit_review: Option<Entity<super::edit_review::EditReview>>,
     subscriptions: Vec<Subscription>,
@@ -282,6 +284,14 @@ impl WorkspaceView {
                     this.navigate(Navigate::Open(route.clone(), false), cx)
                 }
             });
+        // Unlocked fork: a finished capture's final transcript goes through the
+        // short-recording check before its summary and automations.
+        let uploads = crate::meeting::upload::Uploads::global(cx);
+        let capture_subscription = cx.subscribe(&uploads, |this, _, event, cx| {
+            if let crate::meeting::upload::UploadEvent::CaptureTranscribed(session) = event {
+                this.capture_transcribed(session.clone(), cx);
+            }
+        });
         let folders_subscription = cx.subscribe(&folders, |this, _, event, cx| match event {
             FoldersEvent::Back => this.leave_overlay(cx),
             FoldersEvent::SignIn => cx.emit(WorkspaceEvent::Product(ProductRoute::Account)),
@@ -475,6 +485,7 @@ impl WorkspaceView {
             pin_persistence: false,
             deletions: Vec::new(),
             confirm_delete: None,
+            short_recordings: Default::default(),
             edit_review: None,
             automation_client: None,
             subscriptions: vec![
@@ -491,6 +502,7 @@ impl WorkspaceView {
                 templates_subscription,
                 automations_subscription,
                 folders_subscription,
+                capture_subscription,
             ],
         }
     }
@@ -577,6 +589,7 @@ impl WorkspaceView {
                 })
                 .detach();
             }
+            OpenNote::Rename(id, title) => self.rename_note(id.clone(), title.clone(), cx),
             OpenNote::Delete(ids) => self.delete_notes(ids, false, cx),
             OpenNote::DeleteSelected(ids) => self.request_delete_selected(ids.clone(), cx),
             OpenNote::Move {
@@ -625,6 +638,16 @@ impl WorkspaceView {
         &self.note
     }
 
+    /// Unlocked fork: a title saved outside the views (the provisional meeting title). The
+    /// sidebar and the views showing the note take it.
+    pub fn title_saved(&mut self, id: SessionId, title: Arc<str>, cx: &mut Context<Self>) {
+        self.cache_title(id.clone(), title);
+        self.reload(cx);
+        super::refresh_note_title(&self.note, &id, cx);
+        cx.emit(WorkspaceEvent::SessionRenamed(id));
+        cx.notify();
+    }
+
     /// Whether the open note shows a summary with content, for chat's rewrite suggestions.
     pub fn editable_summary_shown(&self, cx: &gpui::App) -> bool {
         self.note.read(cx).editable_summary_shown()
@@ -660,6 +683,15 @@ impl WorkspaceView {
 
     pub fn shown_summary(&self, cx: &gpui::App) -> Option<Arc<str>> {
         self.note.read(cx).shown_summary()
+    }
+
+    /// Unlocked fork: the open note's Record / Resume / Stop state for the button beside the
+    /// chat bar.
+    pub(crate) fn record_control(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<(SessionId, super::RecordControl)> {
+        self.note.read(cx).record_control()
     }
 
     pub fn current_route(&self) -> Route {
@@ -756,7 +788,7 @@ impl WorkspaceView {
         self.pin_persistence = enabled;
     }
 
-    fn cache_title(&mut self, id: SessionId, title: Arc<str>) {
+    pub(super) fn cache_title(&mut self, id: SessionId, title: Arc<str>) {
         self.title_order.retain(|cached| cached != &id);
         self.title_order.push_back(id.clone());
         self.titles.insert(id, title);
@@ -1365,6 +1397,13 @@ impl WorkspaceView {
         if self.confirm_delete.is_some() {
             if event.keystroke.key == "escape" {
                 self.close_delete_confirmation(cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if self.short_recording_open() {
+            if event.keystroke.key == "escape" {
+                self.answer_short_recording(false, cx);
             }
             cx.stop_propagation();
             return;

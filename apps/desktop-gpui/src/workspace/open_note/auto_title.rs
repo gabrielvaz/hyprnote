@@ -7,7 +7,7 @@ use std::{sync::Arc, time::Duration};
 use desktop_runtime::{CancellationToken, Result, RuntimeHandle, SessionId, SessionSummary};
 use serde_json::Value;
 
-use crate::meeting::{ai::AiServices, model::failure};
+use crate::meeting::{ai::AiServices, model::failure, schedule::provisional_title};
 
 /// The preference that turns automatic titles on (default on).
 pub(super) const SETTING: &str = "auto_title_meetings";
@@ -17,21 +17,11 @@ const SUMMARY_CHARS: usize = 6_000;
 const MAX_WORDS: usize = 12;
 const MAX_CHARS: usize = 90;
 
-/// Titles the app gives a note it created without one.
-const PLACEHOLDERS: [&str; 7] = [
-    "untitled",
-    "untitled note",
-    "untitled meeting",
-    "untitled event",
-    "new note",
-    "new meeting",
-    "note",
-];
-
-/// Whether `title` is empty or a placeholder, so a generated title may replace it.
+/// Whether `title` is empty, a placeholder, or the provisional "<App> · <day> · <time>" title
+/// a recording gave an untitled note, so a generated title may replace it. The meeting name a
+/// recording read from the call window is kept, like a calendar title.
 pub(super) fn is_placeholder(title: &str) -> bool {
-    let title = title.trim().to_lowercase();
-    title.is_empty() || PLACEHOLDERS.contains(&title.as_str())
+    provisional_title::is_untitled(title) || provisional_title::is_fallback(title)
 }
 
 const SYSTEM: &str = "You name meetings. Reply with only the meeting title: a short, specific, \
@@ -117,6 +107,35 @@ pub(super) async fn generate(
     Ok(clean(&reply).map(|title| (stored.summary, title.into())))
 }
 
+/// Unlocked fork, for "Rename notes with AI": a title written from `text` (a summary, else a
+/// memo or transcript excerpt) whatever the note's current title. `None` when the reply is
+/// not usable as a title.
+pub(super) async fn title_for(
+    ai: &AiServices,
+    session: SessionId,
+    text: &str,
+    cancellation: CancellationToken,
+) -> Result<Option<String>> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let observe: crate::meeting::ai::StreamObserver = Arc::new(|_| {});
+    let reply = tokio::time::timeout(
+        TIMEOUT,
+        ai.generate(
+            session,
+            SYSTEM.into(),
+            prompt(text),
+            None,
+            cancellation,
+            observe,
+        ),
+    )
+    .await
+    .map_err(|_| failure("Title generation timed out."))??;
+    Ok(clean(&reply))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,11 +149,15 @@ mod tests {
             "untitled note",
             "Untitled meeting",
             "New note",
+            "Teams · seg 30/11 · 13:24",
+            "Teams · Mon 11/30 · 1:24 PM",
+            "Reunião · lun 30/11 · 13:24",
         ] {
             assert!(is_placeholder(title), "{title:?}");
         }
         for title in [
             "Weekly sync",
+            "Quarterly roadmap - design to marketing hand-off",
             "Pricing review with Acme",
             "Untitled project kickoff",
         ] {

@@ -82,17 +82,43 @@ private func encodeJSON<T: Encodable>(_ value: T) -> String {
   return string
 }
 
+/// Holds the value handed from the bridge task back to the blocked C caller. The lock
+/// keeps the write and the read ordered without relying on the semaphore alone.
+private final class WaitBox<T>: @unchecked Sendable {
+  private let lock = NSLock()
+  private var value: T?
+
+  func store(_ newValue: T) {
+    lock.lock()
+    value = newValue
+    lock.unlock()
+  }
+
+  func take() -> T? {
+    lock.lock()
+    defer { lock.unlock() }
+    let current = value
+    value = nil
+    return current
+  }
+}
+
+/// Blocks the calling (Rust) thread until the async bridge call finishes. Callers are
+/// tokio blocking threads, never the Swift cooperative pool, so the wait cannot starve it.
 private func waitForValue<T>(_ operation: @escaping () async -> T) -> T {
   let semaphore = DispatchSemaphore(value: 0)
-  var result: T!
+  let box = WaitBox<T>()
 
-  Task {
-    result = await operation()
+  Task.detached(priority: .userInitiated) {
+    box.store(await operation())
     semaphore.signal()
   }
 
   semaphore.wait()
-  return result
+  guard let value = box.take() else {
+    preconditionFailure("Apple Speech bridge task finished without a value")
+  }
+  return value
 }
 
 private func decodeFloatSamples(from data: Data) throws -> [Float] {

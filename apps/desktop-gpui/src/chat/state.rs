@@ -1,4 +1,7 @@
-use std::collections::VecDeque;
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+};
 
 use chrono::{DateTime, Datelike, Local, TimeZone, Utc};
 use desktop_runtime::SessionId;
@@ -65,6 +68,55 @@ pub fn context_session(previous: Option<SessionId>, route: &Route) -> Option<Ses
         Route::Session(id) => Some(id.clone()),
         Route::Empty => None,
         _ => previous,
+    }
+}
+
+/// Unlocked fork: the conversation a chat context shows.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Thread {
+    /// A saved conversation.
+    Group(Arc<str>),
+    /// A new, unsaved conversation, keyed by its draft.
+    New(String),
+    /// A note seen for the first time this app session: its most recent saved conversation,
+    /// looked up in the database, or a new one.
+    Lookup,
+}
+
+/// Unlocked fork: each note keeps its own conversation, and the general chat (no note
+/// attached) keeps its own, so opening "Ask anything" on another note never continues the
+/// previous note's chat.
+#[derive(Debug, Default)]
+pub struct Threads(HashMap<Option<SessionId>, Thread>);
+
+impl Threads {
+    /// What `context` showed when chat left it.
+    pub fn remember(&mut self, context: Option<SessionId>, group: Option<Arc<str>>, draft: &str) {
+        let thread = match group {
+            Some(group) => Thread::Group(group),
+            None => Thread::New(draft.to_owned()),
+        };
+        self.0.insert(context, thread);
+    }
+
+    /// What to show for `context`: its remembered conversation, a lookup for a note not seen
+    /// yet, or a new chat for the general context.
+    pub fn resolve(&self, context: &Option<SessionId>) -> Thread {
+        match self.0.get(context) {
+            Some(thread) => thread.clone(),
+            None if context.is_some() => Thread::Lookup,
+            None => Thread::New(uuid::Uuid::new_v4().to_string()),
+        }
+    }
+
+    /// A conversation whose first reply failed before it was saved: its key stays as a new
+    /// chat's draft.
+    pub fn unsaved(&mut self, group: &Arc<str>) {
+        for thread in self.0.values_mut() {
+            if *thread == Thread::Group(group.clone()) {
+                *thread = Thread::New(group.to_string());
+            }
+        }
     }
 }
 
@@ -264,6 +316,30 @@ mod tests {
         assert_eq!(current, Some(id.clone()));
         assert_eq!(context_session(current.clone(), &Route::Calendar), Some(id));
         assert_eq!(context_session(current, &Route::Empty), None);
+    }
+
+    #[test]
+    fn each_note_keeps_its_own_thread_and_the_general_chat_its_own() {
+        let (a, b) = (SessionId("a".into()), SessionId("b".into()));
+        let mut threads = Threads::default();
+        // A note never opened this session looks up its saved conversation.
+        assert_eq!(threads.resolve(&Some(a.clone())), Thread::Lookup);
+        // The general chat starts new.
+        assert!(matches!(threads.resolve(&None), Thread::New(_)));
+        threads.remember(Some(a.clone()), Some("chat-a".into()), "chat-a");
+        threads.remember(None, Some("general".into()), "general");
+        // Another note never continues note A's chat.
+        assert_eq!(threads.resolve(&Some(b.clone())), Thread::Lookup);
+        threads.remember(Some(b.clone()), None, "draft-b");
+        assert_eq!(threads.resolve(&Some(b)), Thread::New("draft-b".into()));
+        assert_eq!(
+            threads.resolve(&Some(a.clone())),
+            Thread::Group("chat-a".into())
+        );
+        assert_eq!(threads.resolve(&None), Thread::Group("general".into()));
+        // A first reply that never saved its chat leaves a new chat with that draft.
+        threads.unsaved(&"chat-a".into());
+        assert_eq!(threads.resolve(&Some(a)), Thread::New("chat-a".into()));
     }
 
     #[test]

@@ -5,6 +5,7 @@ mod export_modal;
 mod meeting_info;
 pub(super) mod meeting_records;
 mod memo;
+pub(crate) mod rename_notes;
 mod summary;
 mod versions;
 
@@ -67,9 +68,24 @@ use meeting_info::{MeetingInfo, MeetingInfoEvent};
 /// Shipping's `red-500`, used by the record mark and the stop square.
 const RECORD_RED: u32 = 0xef4444;
 
+/// Unlocked fork: what the record button beside the chat bar offers for the open note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RecordControl {
+    /// Nothing recorded yet: start recording.
+    Record,
+    /// Stopped with audio or a transcript: continue the same recording.
+    Resume,
+    /// Live: the waveform, and Stop after a confirmation.
+    Recording,
+    /// The transcript is being finalized after Stop; nothing to press.
+    Finalizing,
+}
+
 pub struct NoteView {
     runtime: RuntimeHandle,
     title: Entity<TextInput>,
+    /// The Memos tab's title line, mirroring `title`.
+    heading: Entity<TextInput>,
     current: Option<Arc<OpenSession>>,
     content: Option<AnyView>,
     message: String,
@@ -428,10 +444,57 @@ impl NoteView {
         let blur = cx.on_blur(&title.focus_handle(cx), window, |this, _, cx| {
             this.rename(cx);
         });
+        // The Memos tab's own title line, in the summary title's serif. It edits the same
+        // draft as the breadcrumb title and saves through the same rename.
+        let heading = cx.new(|cx| {
+            TextInput::new("Untitled meeting", cx)
+                .inline()
+                .text_size(px(31.))
+                .label("Meeting title")
+        });
+        let heading_input =
+            cx.subscribe_in(&heading, window, |this, heading, event, window, cx| {
+                match event {
+                    InputEvent::Changed => {
+                        let text = heading.read(cx).buffer.text.clone();
+                        if this.title.read(cx).buffer.text != text {
+                            this.title.update(cx, |title, cx| title.set_text(text, cx));
+                        }
+                    }
+                    InputEvent::Submitted => {
+                        this.rename(cx);
+                        window.blur(cx);
+                    }
+                    InputEvent::Rejected => {
+                        this.message = "Title input is limited to 4096 bytes.".into()
+                    }
+                }
+                cx.notify();
+            });
+        let heading_blur = cx.on_blur(&heading.focus_handle(cx), window, |this, _, cx| {
+            this.rename(cx);
+        });
+        // Every title change (load, rename, restore, auto-title, breadcrumb typing) reaches the
+        // heading; the heading's own typing already matches, so its caret is left alone.
+        let heading_sync = cx.observe(&title, |this, title, cx| {
+            let text = title.read(cx).buffer.text.clone();
+            let read_only = title.read(cx).read_only();
+            this.heading.update(cx, |heading, cx| {
+                if heading.buffer.text != text {
+                    heading.set_text(text, cx);
+                }
+                if heading.read_only() != read_only {
+                    heading.set_read_only(read_only, cx);
+                }
+            });
+        });
         let uploads = Uploads::global(cx);
         let mut subscriptions = vec![
             input,
             blur,
+            heading_input,
+            heading_blur,
+            heading_sync,
             cx.observe_global::<MeetingServices>(|this, cx| this.load_audio(cx)),
             cx.observe_global::<NoteHolds>(|this, cx| this.hold_title(cx)),
             cx.observe(&uploads, |this, _, cx| this.sync_batch(cx)),
@@ -442,6 +505,8 @@ impl NoteView {
                     }
                 }
                 UploadEvent::Transcribed(session) => this.transcribed(session.clone(), cx),
+                // The workspace's short-recording check releases it as `Transcribed`.
+                UploadEvent::CaptureTranscribed(_) => {}
             }),
         ];
         if let Some(live) = LiveState::global(cx) {
@@ -476,6 +541,7 @@ impl NoteView {
         Self {
             runtime,
             title,
+            heading,
             current: None,
             content: None,
             message: "Select a note from your local library.".into(),
@@ -1264,6 +1330,22 @@ impl NoteView {
             && (self.details.event_ended || self.details.has_transcript || self.audio.is_some())
     }
 
+    /// Unlocked fork: the Record / Resume / Stop button now sits beside the chat bar. Returns
+    /// the open note and what that button offers. A stopped note that already has audio or a
+    /// transcript offers Resume, which appends to the same recording.
+    pub(crate) fn record_control(&self) -> Option<(SessionId, RecordControl)> {
+        let session = self.current.as_ref()?.summary.id.clone();
+        let control = match self.mode {
+            SessionMode::Active => RecordControl::Recording,
+            SessionMode::Finalizing => RecordControl::Finalizing,
+            SessionMode::Inactive if self.details.has_transcript || self.audio.is_some() => {
+                RecordControl::Resume
+            }
+            SessionMode::Inactive => RecordControl::Record,
+        };
+        Some((session, control))
+    }
+
     pub(crate) fn rename(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             self.rename_pending = true;
@@ -1900,6 +1982,28 @@ impl NoteView {
         }
     }
 
+    /// The Memos tab's title line: the note title in the summary title's serif, editable in
+    /// place, with "Untitled meeting" muted while it is empty.
+    fn memo_heading(&self, colors: Theme, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .debug_selector(|| "memo-heading".into())
+            .w_full()
+            .flex()
+            .justify_center()
+            .pt_4()
+            .px(crate::ui::NOTE_SIDE_PADDING)
+            .bg(colors.card)
+            .child(
+                div()
+                    .w_full()
+                    .max_w(crate::ui::NOTE_MAX_WIDTH)
+                    .font_family(crate::ui::theme::serif_font(cx))
+                    .font_weight(gpui::FontWeight::NORMAL)
+                    .child(self.heading.clone()),
+            )
+            .into_any_element()
+    }
+
     fn summary_view(
         &mut self,
         id: &Arc<str>,
@@ -2111,6 +2215,7 @@ impl NoteView {
                     })
                     .aria_expanded(open)
                     .h(px(28.))
+                    .rounded_full()
                     .flex()
                     .flex_shrink_0()
                     .items_center()
@@ -2124,7 +2229,13 @@ impl NoteView {
                         if folder.is_empty() || compact {
                             view.w(px(28.)).justify_center()
                         } else {
-                            view.max_w(px(144.)).min_w_0().gap_1().px(px(6.))
+                            // A labelled folder reads as a bordered pill.
+                            view.max_w(px(160.))
+                                .min_w_0()
+                                .gap_1()
+                                .px(px(10.))
+                                .border_1()
+                                .border_color(colors.border)
                         }
                     })
                     .on_hover(cx.listener(|this, hovering: &bool, _, _| {
@@ -2233,11 +2344,15 @@ impl NoteView {
             .a11y_group(gpui::Role::TabList, "Session note views")
             .flex()
             .flex_shrink_0()
-            .h(px(28.))
-            .p(px(2.))
+            // A segmented pill: fully rounded track with a subtle 1px border.
+            .h(px(32.))
+            .p(px(3.))
             .gap(px(2.))
             .items_center()
-            .bg(colors.foreground.opacity(0.1))
+            .rounded_full()
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.foreground.opacity(0.05))
             .children(tabs.iter().enumerate().map(|(index, tab)| {
                 let active = tab == current;
                 let summary = match tab {
@@ -2343,11 +2458,18 @@ impl NoteView {
                 div()
                     .id(("note-tab", index))
                     .a11y_tab(label.clone(), active)
+                    // A focusable tab (not a Tab-key stop) takes focus on mouse down, so
+                    // focus moving on to the summary title or memo heading is a real focus
+                    // change that assistive tech follows. Otherwise macOS Full Keyboard
+                    // Access keeps its cursor on this tab and the next Space, typed into
+                    // the title, presses it and opens the template picker.
+                    .focusable()
                     .when(active && summary_tab, |view| {
                         view.aria_expanded(self.picker.is_some())
                     })
                     .h(px(24.))
-                    .px_2()
+                    .px(px(10.))
+                    .rounded_full()
                     .flex()
                     .flex_shrink_0()
                     .items_center()
@@ -2357,8 +2479,10 @@ impl NoteView {
                         active,
                         |view| {
                             let summary_tab = matches!(tab, NoteTab::Summary(_));
+                            // Unlocked fork: only a summary's title truncates; Memos and
+                            // Transcript size to their full label.
                             view.min_w(px(if summary_tab { 62. } else { 40. }))
-                                .max_w(px(if summary_tab { 224. } else { 160. }))
+                                .when(summary_tab, |view| view.max_w(px(224.)))
                                 .gap(px(6.))
                                 .bg(neutral(colors, 0xffffff, 0))
                                 .when(is_dark(colors), |view| view.bg(colors.accent))
@@ -2374,10 +2498,10 @@ impl NoteView {
                         },
                     )
                     // A live transcript tab is red and wide enough for its dancing sticks.
+                    // Unlocked fork: at least 98px, growing to fit "Transcript" in full.
                     .when(active && recording, |view| {
                         let dark = is_dark(colors);
-                        view.w(px(98.))
-                            .min_w(px(98.))
+                        view.min_w(px(98.))
                             .bg(if dark {
                                 Hsla::from(rgb(0x450a0a)).opacity(0.5)
                             } else {
@@ -2450,8 +2574,11 @@ impl NoteView {
                     .when(active, |view| {
                         view.child(
                             div()
-                                .min_w_0()
-                                .truncate()
+                                .when_else(
+                                    summary_tab,
+                                    |label| label.min_w_0().truncate(),
+                                    |label| label.flex_shrink_0().whitespace_nowrap(),
+                                )
                                 .text_xs()
                                 .line_height(px(16.))
                                 .font_weight(crate::ui::theme::MEDIUM)
@@ -2585,37 +2712,8 @@ impl NoteView {
                 })
                 .into_any_element();
         }
-        let recording = self.mode == SessionMode::Active;
-        div()
-            .id("record-note")
-            .mx_1()
-            .h(px(28.))
-            .pl(px(6.))
-            .pr(px(10.))
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(6.))
-            .border_1()
-            .border_color(colors.border)
-            .when(recording, |view| view.bg(colors.card))
-            .hover(|view| view.bg(colors.accent))
-            .text_sm()
-            .line_height(px(20.))
-            .font_weight(crate::ui::theme::MEDIUM)
-            .text_color(colors.foreground)
-            .cursor_pointer()
-            .a11y_button(if recording { "Stop" } else { "Record" })
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_recording(cx)))
-            .map(|view| {
-                if recording {
-                    view.child(icon("editor/SquareIcon.svg", 12., rgb(RECORD_RED).into()))
-                        .child("Stop")
-                } else {
-                    view.child(record_mark()).child("Record")
-                }
-            })
-            .into_any_element()
+        // Unlocked fork: Record / Stop moved beside the chat bar (`chat::view::overlay`).
+        div().into_any_element()
     }
 
     fn header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2999,7 +3097,16 @@ impl NoteView {
 
 /// Shipping's `RecordingIcon`: a red squircle dot over a halo running Tailwind's
 /// `animate-ping` (scale to 2x and fade out over the first 75% of each second).
-fn record_mark() -> impl IntoElement {
+/// The record dot without the pulsing halo, for controls that only offer to record again.
+pub(crate) fn record_dot() -> impl IntoElement {
+    icon(
+        "meeting/RecordIcon.svg",
+        14.,
+        gpui::Hsla::from(rgb(RECORD_RED)),
+    )
+}
+
+pub(crate) fn record_mark() -> impl IntoElement {
     let red = gpui::Hsla::from(rgb(RECORD_RED));
     div()
         .size(px(12.))
@@ -3126,11 +3233,22 @@ impl Render for NoteView {
                     .into_any_element()
             }),
             _ => self.content.clone().map(|content| {
+                let heading = (ready && current == NoteTab::Memos && self.memo_editor().is_some())
+                    .then(|| self.memo_heading(colors, cx));
                 div()
                     .relative()
                     .size_full()
-                    .child(content)
-                    .children(self.memo_templates_overlay(colors, cx))
+                    .flex()
+                    .flex_col()
+                    .children(heading)
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .child(content)
+                            .children(self.memo_templates_overlay(colors, cx)),
+                    )
                     .into_any_element()
             }),
         };
@@ -3177,9 +3295,12 @@ impl Render for NoteView {
                 }
             }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let heading = this.heading.focus_handle(cx).is_focused(window)
+                    && this.heading.read(cx).buffer.marked.is_none();
                 if event.keystroke.key == "escape"
-                    && this.title.focus_handle(cx).is_focused(window)
-                    && this.title.read(cx).buffer.marked.is_none()
+                    && (heading
+                        || this.title.focus_handle(cx).is_focused(window)
+                            && this.title.read(cx).buffer.marked.is_none())
                     && this.has_unsaved_title(cx)
                 {
                     this.restore_title(cx);

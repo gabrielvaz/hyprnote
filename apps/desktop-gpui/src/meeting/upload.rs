@@ -158,6 +158,14 @@ pub fn provider_transcriber(services: ProviderServices) -> Transcriber {
                 keywords.extend(request.keywords());
                 normalize_keywords(&mut keywords);
                 let speakers = participants.iter().collect::<HashSet<_>>().len() as u32;
+                // Unlocked fork: the people the meeting app showed speaking are at least that
+                // many remote voices (plus the user), so diarization does not merge them.
+                let shown =
+                    super::active_speakers::remote_speaker_count(&services.runtime, &session)
+                        .await
+                        .filter(|&remote| remote >= 2)
+                        .map(|remote| remote + 1)
+                        .filter(|&floor| speakers <= 1 || speakers >= floor);
                 let provider = target.provider.to_string();
                 let model = target.model.clone();
                 let params = BatchParams {
@@ -173,7 +181,7 @@ pub fn provider_transcriber(services: ProviderServices) -> Transcriber {
                     languages: request.languages(),
                     keywords,
                     num_speakers: (speakers > 1).then_some(speakers),
-                    min_speakers: None,
+                    min_speakers: shown,
                     max_speakers: None,
                     known_speakers: Vec::new(),
                 };
@@ -834,6 +842,9 @@ pub enum UploadEvent {
     /// A transcript landed from an upload, re-transcription or import; a note view claims
     /// its summary with [`Uploads::claim_summary`].
     Transcribed(SessionId),
+    /// Unlocked fork: a live capture's final transcript landed. Its summary waits for the
+    /// short-recording check, which keeps it with [`Uploads::release_capture`] or drops it.
+    CaptureTranscribed(SessionId),
 }
 
 enum Update {
@@ -848,6 +859,9 @@ struct Run {
     cancellation: CancellationToken,
     /// Shipping toasts a failed re-transcription; a failed upload only shows in the transcript.
     retranscribe: bool,
+    /// Unlocked fork: the final pass of a live-preview capture; its summary is written however
+    /// the pass ends, from the live transcript when the pass does not replace it.
+    after_capture: bool,
 }
 
 /// Every session's upload, transcription and deletion state, shared by the note's transcript,
@@ -860,6 +874,9 @@ pub struct Uploads {
     /// Summaries to generate after a transcript landed, by whether only an empty summary is
     /// replaced (shipping's `queueAutoEnhanceIfSummaryEmpty`).
     summaries: HashMap<SessionId, bool>,
+    /// Unlocked fork: live captures whose final transcript is still on its way; their summary
+    /// waits for the short-recording check.
+    captures: HashSet<SessionId>,
     next_run: u64,
 }
 
@@ -930,12 +947,50 @@ impl Uploads {
     /// upload, a note view claims its summary (the main window's when no window shows it), so
     /// it is written even with the note closed; an existing summary with content is kept.
     pub fn capture_finished(&mut self, session: SessionId, cx: &mut Context<Self>) {
-        self.transcribed(session, true, cx);
+        self.captures.insert(session.clone());
+        // Unlocked fork: the live transcript's remote voices are named from who the meeting app
+        // showed speaking before the summary is written from it.
+        let Some(runtime) = cx
+            .try_global::<ProviderServices>()
+            .map(|services| services.runtime.clone())
+        else {
+            self.transcribed(session, true, cx);
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            name_remote_speakers(&runtime, &session).await;
+            let _ = this.update(cx, |this, cx| this.transcribed(session, true, cx));
+        })
+        .detach();
     }
 
     fn transcribed(&mut self, session: SessionId, if_empty: bool, cx: &mut Context<Self>) {
+        if self.captures.remove(&session) {
+            cx.emit(UploadEvent::CaptureTranscribed(session));
+            return;
+        }
         self.summaries.insert(session.clone(), if_empty);
         cx.emit(UploadEvent::Transcribed(session));
+    }
+
+    /// Unlocked fork: a live-preview capture finished; its recording is transcribed again with
+    /// the selected batch provider (Soniqo Parakeet, with speaker labels), and those words
+    /// replace every live word in the note. The summary follows the final transcript.
+    pub fn capture_final_pass(
+        &mut self,
+        runtime: &RuntimeHandle,
+        session: SessionId,
+        cx: &mut Context<Self>,
+    ) {
+        self.captures.insert(session.clone());
+        self.regenerate(runtime, session, true, cx);
+    }
+
+    /// Unlocked fork: the short-recording check kept a finished capture; its summary (then AI
+    /// title and summary-ready automations) goes ahead as it would have without the check.
+    pub fn release_capture(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        self.captures.remove(&session);
+        self.transcribed(session, true, cx);
     }
 
     /// Shipping's `stopTranscription`: the transcript returns to what it showed before.
@@ -943,6 +998,9 @@ impl Uploads {
         if let Some(run) = self.runs.remove(session) {
             run.cancellation.cancel();
             self.jobs.remove(session);
+            if run.after_capture {
+                self.transcribed(session.clone(), true, cx);
+            }
             cx.notify();
         }
     }
@@ -1070,10 +1128,23 @@ impl Uploads {
         session: SessionId,
         cx: &mut Context<Self>,
     ) {
-        let Some(services) = cx.try_global::<MeetingServices>() else {
-            return;
-        };
-        let Ok(audio) = services.capture.audio_path(session.clone()) else {
+        self.regenerate(runtime, session, false, cx);
+    }
+
+    fn regenerate(
+        &mut self,
+        runtime: &RuntimeHandle,
+        session: SessionId,
+        after_capture: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let audio = cx
+            .try_global::<MeetingServices>()
+            .and_then(|services| services.capture.audio_path(session.clone()).ok());
+        let Some(audio) = audio else {
+            if after_capture {
+                self.transcribed(session, true, cx);
+            }
             return;
         };
         let runtime = runtime.clone();
@@ -1081,6 +1152,10 @@ impl Uploads {
             let audio = audio.await.ok().and_then(Result::ok);
             let _ = this.update(cx, |this, cx| {
                 let Some(audio) = audio else {
+                    if after_capture {
+                        this.transcribed(session, true, cx);
+                        return;
+                    }
                     toasts::show(
                         toasts::Toast::error(MISSING_RECORDING)
                             .id(format!("transcript-regenerate-audio-missing-{}", session.0)),
@@ -1088,9 +1163,10 @@ impl Uploads {
                     );
                     return;
                 };
+                let previous_run = this.next_run;
                 this.start(
                     &runtime,
-                    session,
+                    session.clone(),
                     Phase::Transcribing,
                     true,
                     cx,
@@ -1102,6 +1178,15 @@ impl Uploads {
                         })
                     },
                 );
+                if after_capture {
+                    match this.runs.get_mut(&session) {
+                        Some(run) if this.next_run != previous_run && run.id == this.next_run => {
+                            run.after_capture = true;
+                        }
+                        // No pass started (another job runs, or meetings are not ready).
+                        _ => this.transcribed(session, true, cx),
+                    }
+                }
             });
         })
         .detach();
@@ -1144,6 +1229,7 @@ impl Uploads {
                 id,
                 cancellation: cancellation.clone(),
                 retranscribe,
+                after_capture: false,
             },
         );
         self.jobs.insert(
@@ -1211,10 +1297,10 @@ impl Uploads {
         if !self.current(session, id) {
             return;
         }
-        let retranscribe = self
+        let (retranscribe, after_capture) = self
             .runs
             .remove(session)
-            .is_some_and(|run| run.retranscribe);
+            .map_or((false, false), |run| (run.retranscribe, run.after_capture));
         match result {
             Ok(()) => {
                 self.jobs.remove(session);
@@ -1222,6 +1308,9 @@ impl Uploads {
             }
             Err(ServiceError::Cancelled) => {
                 self.jobs.remove(session);
+                if after_capture {
+                    self.transcribed(session.clone(), true, cx);
+                }
             }
             Err(error) => {
                 let message = message(&error);
@@ -1235,6 +1324,10 @@ impl Uploads {
                 }
                 self.jobs
                     .insert(session.clone(), Job::Failed(message.into()));
+                // The live transcript stays; the summary is written from it.
+                if after_capture {
+                    self.transcribed(session.clone(), true, cx);
+                }
             }
         }
         cx.notify();
@@ -1502,6 +1595,7 @@ async fn transcribe_and_retain(
         cancellation,
     )
     .await?;
+    name_remote_speakers(&host.runtime, &session).await;
     // Shipping logs a failed retention deletion; the transcript is already saved.
     if apply_retention(&host.runtime, host.directory.clone(), session)
         .await
@@ -1510,6 +1604,15 @@ async fn transcribe_and_retain(
         let _ = updates.unbounded_send(Update::AudioChanged);
     }
     Ok(())
+}
+
+/// Unlocked fork: names the new transcript's remote voices from the recording's active-speaker
+/// timeline. A failure only leaves them "Speaker N".
+async fn name_remote_speakers(runtime: &RuntimeHandle, session: &SessionId) {
+    if let Err(error) = super::active_speakers::name_remote_speakers(runtime, session.clone()).await
+    {
+        tracing::warn!(%error, "failed to name remote speakers from the meeting app");
+    }
 }
 
 fn message(error: &ServiceError) -> String {

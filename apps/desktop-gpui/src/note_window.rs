@@ -350,7 +350,7 @@ impl Render for NoteWindow {
                                 .child(self.status.clone()),
                         )
                     })
-                    .children(crate::chat::overlay(&self.chat, &route, window, cx)),
+                    .children(crate::chat::overlay(&self.chat, &route, None, window, cx)),
             )
             .children(crate::chat::right_panel(&self.chat, window, cx))
     }

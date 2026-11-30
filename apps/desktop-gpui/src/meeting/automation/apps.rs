@@ -261,6 +261,56 @@ fn find_override(app: &MicApp) -> Option<&'static Override> {
         })
 }
 
+/// Helper processes report their own bundle id (`com.microsoft.teams2.modulehost` carries the
+/// new Teams' audio); they count as the app they belong to, so detection, triggers, auto-stop
+/// and the session's sources all agree on one id.
+pub fn canonical(app: MicApp) -> MicApp {
+    let parents = OVERRIDES
+        .iter()
+        .flat_map(|entry| entry.ids.iter().copied())
+        .chain(BROWSER_APP_IDS.iter().copied())
+        .filter(|id| !id.starts_with('/') && id.contains('.'));
+    let mut parent: Option<&'static str> = None;
+    for candidate in parents {
+        if candidate == app.id {
+            return app;
+        }
+        if app
+            .id
+            .strip_prefix(candidate)
+            .is_some_and(|rest| rest.starts_with('.'))
+            && parent.is_none_or(|parent| candidate.len() > parent.len())
+        {
+            parent = Some(candidate);
+        }
+    }
+    let Some(parent) = parent else {
+        return app;
+    };
+    let name =
+        find_override(&MicApp::new(parent, "")).map_or(app.name, |entry| entry.name.to_owned());
+    MicApp::new(parent, name)
+}
+
+/// Anarlog's own microphone use, whichever way the process was resolved.
+pub fn is_own(app: &MicApp) -> bool {
+    app.id.starts_with("com.hyprnote.")
+        || app.id == format!("pid:{}", std::process::id())
+        || std::env::current_exe().is_ok_and(|path| path.to_string_lossy() == app.id.as_str())
+}
+
+/// The apps a capture that just started belongs to: whoever already holds the microphone,
+/// except Anarlog and apps detection does not watch.
+pub fn capture_start_triggers(mic: &[MicApp], policy: &super::detect::Policy) -> Vec<MicApp> {
+    let apps: Vec<MicApp> = mic
+        .iter()
+        .cloned()
+        .map(canonical)
+        .filter(|app| !is_own(app) && policy.tracks(&app.id))
+        .collect();
+    ignorable(&apps)
+}
+
 pub fn display_name(app: &MicApp) -> String {
     find_override(app).map_or_else(|| app.name.clone(), |entry| entry.name.into())
 }
@@ -730,6 +780,36 @@ mod tests {
             Some(CAL_VIDEO)
         );
         assert_eq!(browser_platform(&[chrome], None), None);
+    }
+
+    #[test]
+    fn helper_processes_count_as_their_app_and_anarlog_never_triggers() {
+        let module_host = MicApp::new(
+            "com.microsoft.teams2.modulehost",
+            "Microsoft Teams ModuleHost",
+        );
+        assert_eq!(
+            canonical(module_host.clone()),
+            MicApp::new("com.microsoft.teams2", "Microsoft Teams")
+        );
+        let callservices = MicApp::new("com.apple.TelephonyUtilities.callservicesd", "x");
+        assert_eq!(canonical(callservices.clone()), callservices);
+        let other = MicApp::new("com.microsoft.teamsfoo", "Other");
+        assert_eq!(canonical(other.clone()), other);
+        let triggers = capture_start_triggers(
+            &[
+                MicApp::new("com.hyprnote.stable", "Anarlog"),
+                module_host,
+                MicApp::new("com.microsoft.teams2", "Microsoft Teams"),
+                MicApp::new("com.electron.wispr-flow", "Wispr Flow"),
+                MicApp::new("pid:42", "pid:42"),
+            ],
+            &super::super::detect::Policy::default(),
+        );
+        assert_eq!(
+            triggers,
+            vec![MicApp::new("com.microsoft.teams2", "Microsoft Teams")]
+        );
     }
 
     #[test]

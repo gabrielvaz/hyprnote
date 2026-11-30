@@ -291,6 +291,15 @@ impl Render for WorkspaceView {
                                 .flex_col()
                                 .items_center()
                                 .justify_center()
+                                // Unlocked fork: the Anarlog wordmark above the home actions.
+                                .child(
+                                    gpui::svg()
+                                        .path("meeting/AnarlogLogo.svg")
+                                        .w(px(180.))
+                                        .h(px(50.))
+                                        .mb(px(40.))
+                                        .text_color(colors.foreground),
+                                )
                                 .child(
                                     div()
                                         .min_w(px(280.))
@@ -339,7 +348,13 @@ impl Render for WorkspaceView {
                         ))),
                     }),
             )
-            .children(crate::chat::overlay(&self.chat, &route, window, cx));
+            .children(crate::chat::overlay(
+                &self.chat,
+                &route,
+                self.record_control(cx),
+                window,
+                cx,
+            ));
         div()
             .id("workspace")
             .size_full()
@@ -441,6 +456,18 @@ impl Render for WorkspaceView {
                     view.child(super::resource_list::modal(
                         window,
                         self.delete_confirmation(count, window, cx),
+                    ))
+                },
+            )
+            .when_some(
+                self.short_recordings
+                    .current()
+                    .filter(|_| self.confirm_delete.is_none())
+                    .cloned(),
+                |view, prompt| {
+                    view.child(super::resource_list::modal(
+                        window,
+                        self.short_recording_dialog(&prompt, window, cx),
                     ))
                 },
             )

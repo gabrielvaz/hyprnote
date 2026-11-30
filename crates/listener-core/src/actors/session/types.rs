@@ -37,6 +37,11 @@ pub struct SessionParams {
     /// live segments name speakers the same way the settled render does.
     #[serde(default)]
     pub speaker_assignments: Vec<IdentityAssignment>,
+    /// The live transcript is only a preview that a batch pass over the recording replaces
+    /// after capture, so a failing local live model degrades to batch fallback instead of
+    /// stopping the recording.
+    #[serde(default)]
+    pub live_preview: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -181,6 +186,7 @@ mod tests {
             participant_human_ids: vec![],
             self_human_id: None,
             speaker_assignments: vec![],
+            live_preview: false,
         }
     }
 

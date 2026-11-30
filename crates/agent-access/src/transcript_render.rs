@@ -354,7 +354,7 @@ mod tests {
 
         assert_eq!(
             render_transcripts_markdown(&export),
-            "Speaker 1: Hello there\n\nAlice: Hi Alice\n\nSpeaker 2: Anyone else?"
+            "Me: Hello there\n\nAlice: Hi Alice\n\nSpeaker 2: Anyone else?"
         );
     }
 }

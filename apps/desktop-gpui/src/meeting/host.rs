@@ -5,12 +5,12 @@
 use desktop_runtime::{Result, ServiceError, SessionId};
 use gpui::{
     App, AppContext, Bounds, DisplayId, Entity, Pixels, Point, Subscription,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, point, px,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, point,
 };
 use tokio::sync::oneshot;
 
 use super::MeetingServices;
-use super::floating::{FloatingBar, FloatingEvent, container_size, shows_expand};
+use super::companion::{self, CompanionDeps, CompanionEvent, MeetingCompanion, Panel};
 use super::live::{LiveState, SessionMode};
 use super::playback;
 
@@ -19,8 +19,9 @@ type Reply = oneshot::Receiver<Result<()>>;
 struct SavedFloating {
     session: SessionId,
     display_id: Option<DisplayId>,
+    /// The pill's top-left corner on screen.
     origin: Point<Pixels>,
-    expanded: bool,
+    panel: Option<Panel>,
 }
 
 /// Starts capture for a session, pausing playback first like shipping's listener.
@@ -41,7 +42,7 @@ pub async fn acknowledged(reply: Result<Reply>) -> Result<()> {
 pub struct MeetingHost {
     live: Entity<LiveState>,
     recording: Option<SessionId>,
-    floating: Option<(WindowHandle<FloatingBar>, Subscription)>,
+    floating: Option<(WindowHandle<MeetingCompanion>, Subscription)>,
     saved_floating: Option<SavedFloating>,
 }
 
@@ -134,7 +135,7 @@ impl MeetingHost {
             session,
             display_id,
             origin,
-            expanded,
+            panel: expanded.then_some(Panel::Transcript),
         });
     }
 
@@ -145,11 +146,24 @@ impl MeetingHost {
         }
     }
 
-    /// Shows the floating bar when enabled while a meeting is listening and closes it otherwise.
+    /// Unlocked fork: updates the open meeting companion, if any.
+    pub fn update_companion(
+        &self,
+        cx: &mut App,
+        update: impl FnOnce(&mut MeetingCompanion, &mut gpui::Context<MeetingCompanion>),
+    ) {
+        if let Some((handle, _)) = &self.floating {
+            let _ = handle.update(cx, |companion, _, cx| update(companion, cx));
+        }
+    }
+
+    /// Shows the meeting companion (the floating bar) when enabled while a meeting is
+    /// listening and closes it otherwise.
     pub fn sync_floating(
         &mut self,
         enabled: bool,
         services: Option<&MeetingServices>,
+        deps: Option<CompanionDeps>,
         cx: &mut App,
     ) -> Result<()> {
         let live = self
@@ -175,10 +189,8 @@ impl MeetingHost {
                     .saved_floating
                     .take()
                     .filter(|saved| saved.session == live.session);
-                let expanded =
-                    saved.as_ref().is_some_and(|saved| saved.expanded) && shows_expand(live);
-                let size =
-                    crate::zoom::window_size(container_size(expanded, shows_expand(live)), cx);
+                let panel = saved.as_ref().and_then(|saved| saved.panel);
+                let size = companion::pill_slot();
                 let saved_placement = saved.filter(|saved| {
                     saved
                         .display_id
@@ -189,13 +201,13 @@ impl MeetingHost {
                     None => {
                         let primary = cx.primary_display();
                         let bounds = match &primary {
-                            // Bottom center of the visible screen, 8px above its edge.
+                            // Docked at the right edge of the visible screen, centered.
                             Some(display) => {
                                 let visible = display.visible_bounds();
                                 Bounds::new(
                                     point(
-                                        visible.center().x - size.width / 2.,
-                                        visible.bottom() - size.height - px(8.),
+                                        visible.right() - size.width,
+                                        visible.center().y - size.height / 2.,
                                     ),
                                     size,
                                 )
@@ -228,20 +240,28 @@ impl MeetingHost {
                 let handle = cx
                     .open_window(options, |window, cx| {
                         crate::platform::windows::configure_floating_panel(window);
-                        let bar = cx.new(|cx| FloatingBar::new(state, cx));
-                        if expanded {
-                            bar.update(cx, |bar, cx| bar.set_expanded(true, cx));
+                        let native = crate::platform::windows::frame_window(window);
+                        let on_event = deps.as_ref().map(|deps| deps.on_event.clone());
+                        let bar = cx.new(|cx| MeetingCompanion::new(state, deps, native, cx));
+                        if panel.is_some() {
+                            bar.update(cx, |bar, cx| bar.set_panel(panel, cx));
                         }
-                        subscription = Some(cx.subscribe(&bar, move |_, event, cx| {
-                            let FloatingEvent::Stop = event;
-                            let reply = stop(&services);
-                            cx.background_executor()
-                                .spawn(async move {
-                                    if let Err(error) = acknowledged(reply).await {
-                                        tracing::warn!(%error, "floating bar stop failed");
-                                    }
-                                })
-                                .detach();
+                        subscription = Some(cx.subscribe(&bar, move |_, event, cx| match event {
+                            CompanionEvent::Stop => {
+                                let reply = stop(&services);
+                                cx.background_executor()
+                                    .spawn(async move {
+                                        if let Err(error) = acknowledged(reply).await {
+                                            tracing::warn!(%error, "floating bar stop failed");
+                                        }
+                                    })
+                                    .detach();
+                            }
+                            event => {
+                                if let Some(on_event) = &on_event {
+                                    on_event(event, cx);
+                                }
+                            }
                         }));
                         bar
                     })
@@ -255,20 +275,20 @@ impl MeetingHost {
                     let saved = handle
                         .update(cx, |bar, window, cx| {
                             let display_id = window.display(cx).map(|display| display.id());
-                            let origin = window.bounds().origin;
-                            let expanded = bar.expanded();
+                            let pill = bar.pill_origin_in_window(window);
+                            let origin = window.bounds().origin + pill;
+                            let panel = bar.panel();
                             window.remove_window();
-                            (display_id, origin, expanded)
+                            (display_id, origin, panel)
                         })
                         .ok();
-                    if let (Some(live), Some((display_id, origin, expanded))) =
-                        (live.as_ref(), saved)
+                    if let (Some(live), Some((display_id, origin, panel))) = (live.as_ref(), saved)
                     {
                         self.saved_floating = Some(SavedFloating {
                             session: live.session.clone(),
                             display_id,
                             origin,
-                            expanded,
+                            panel,
                         });
                     } else {
                         self.saved_floating = None;

@@ -136,32 +136,184 @@ impl ScreenShareSampler {
     }
 }
 
+/// A top-level window as capture sees it, for picking the one that shows the meeting.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WindowCandidate {
+    pub pid: u32,
+    pub app_name: String,
+    pub title: String,
+    pub width: u32,
+    pub height: u32,
+    /// Stacking order: higher is nearer the front.
+    pub z: i32,
+    pub minimized: bool,
+}
+
+/// Which windows may hold the meeting: one process (what accessibility inspected), or every
+/// window of an app by name, helper processes included ("Microsoft Teams WebView").
+#[derive(Debug, Clone, Copy)]
+pub enum WindowOwner<'a> {
+    Pid(u32),
+    AppName(&'a str),
+}
+
+impl WindowOwner<'_> {
+    fn owns(self, window: &WindowCandidate) -> bool {
+        match self {
+            WindowOwner::Pid(pid) => window.pid == pid,
+            WindowOwner::AppName(name) => {
+                let name = name.trim().to_lowercase();
+                let app = window.app_name.trim().to_lowercase();
+                !name.is_empty()
+                    && (app == name
+                        || app
+                            .strip_prefix(&name)
+                            .is_some_and(|rest| rest.starts_with(' ')))
+            }
+        }
+    }
+}
+
+// Panels, pills and toolbars (Anarlog's own companion is 76pt wide), not a meeting.
+const MIN_MEETING_WINDOW_WIDTH: u32 = 200;
+const MIN_MEETING_WINDOW_HEIGHT: u32 = 150;
+
+/// The new Teams main window is titled "<section> | <context> | <org> | <account>", while a
+/// call popped out into its own window is titled after the meeting.
+const TEAMS_MAIN_WINDOW_SECTIONS: &[&str] = &[
+    "activity",
+    "chat",
+    "teams",
+    "calendar",
+    "calls",
+    "files",
+    "onedrive",
+    "apps",
+    "copilot",
+    "communities",
+    "assignments",
+    "planner",
+    "approvals",
+    "shifts",
+    "people",
+    "notifications",
+    "settings",
+    "help",
+    "search",
+];
+
+const MEETING_TITLE_WORDS: &[&str] = &[
+    "meet.google.com",
+    "google meet",
+    "meet -",
+    "meet –",
+    "zoom",
+    "teams.microsoft.com",
+    "teams.live.com",
+    "microsoft teams",
+    "meeting",
+    "webex",
+    "whereby",
+    "jitsi",
+    "huddle",
+];
+
+/// 2 for a title that names a meeting (a browser's Meet/Teams/Zoom tab), 1 for any other
+/// titled window, 0 for an untitled window or an app's main window (Teams' Chat, Calendar…).
+fn meeting_title_rank(title: &str) -> u8 {
+    let title = title.trim().to_lowercase();
+    if title.is_empty() {
+        return 0;
+    }
+    let section = title.split(" | ").next().unwrap_or_default().trim();
+    if title.contains(" | ") && TEAMS_MAIN_WINDOW_SECTIONS.contains(&section) {
+        return 0;
+    }
+    if MEETING_TITLE_WORDS.iter().any(|word| title.contains(word)) {
+        2
+    } else {
+        1
+    }
+}
+
+/// The window to capture for a meeting: the inspected title when it matches, else a window
+/// that looks like the call (not the app's main window), then the largest, then the frontmost.
+pub fn choose_meeting_window(
+    windows: &[WindowCandidate],
+    owners: &[WindowOwner<'_>],
+    expected_title: Option<&str>,
+) -> Option<usize> {
+    let expected_title = expected_title
+        .map(str::trim)
+        .filter(|title| !title.is_empty());
+    windows
+        .iter()
+        .enumerate()
+        .filter(|(_, window)| !window.minimized && window.width > 0 && window.height > 0)
+        .filter(|(_, window)| owners.iter().any(|owner| owner.owns(window)))
+        .max_by_key(|(_, window)| {
+            let usable = window.width >= MIN_MEETING_WINDOW_WIDTH
+                && window.height >= MIN_MEETING_WINDOW_HEIGHT;
+            let title_match =
+                expected_title.is_some_and(|expected| window.title.trim() == expected);
+            let area = u64::from(window.width) * u64::from(window.height);
+            (
+                usable,
+                title_match,
+                meeting_title_rank(&window.title),
+                area,
+                window.z,
+            )
+        })
+        .map(|(index, _)| index)
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn capture_owned_window(
+    owners: &[WindowOwner<'_>],
+    window_title: Option<&str>,
+) -> Result<RgbaImage, String> {
+    let windows = xcap::Window::all().map_err(|error| error.to_string())?;
+    let candidates: Vec<WindowCandidate> = windows
+        .iter()
+        .map(|window| WindowCandidate {
+            pid: window.pid().unwrap_or(0),
+            app_name: window.app_name().unwrap_or_default(),
+            title: window.title().unwrap_or_default(),
+            width: window.width().unwrap_or(0),
+            height: window.height().unwrap_or(0),
+            z: window.z().unwrap_or(0),
+            minimized: window.is_minimized().unwrap_or(false),
+        })
+        .collect();
+    let index = choose_meeting_window(&candidates, owners, window_title)
+        .ok_or_else(|| "meeting window not found".to_string())?;
+    windows[index]
+        .capture_image()
+        .map_err(|error| error.to_string())
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub fn capture_meeting_window(pid: i32, window_title: Option<&str>) -> Result<RgbaImage, String> {
     let pid = u32::try_from(pid).map_err(|_| "invalid meeting process id".to_string())?;
-    let windows = xcap::Window::all().map_err(|error| error.to_string())?;
-    let window_title = window_title
-        .map(str::trim)
-        .filter(|title| !title.is_empty());
+    capture_owned_window(&[WindowOwner::Pid(pid)], window_title)
+}
 
-    let window = windows
-        .into_iter()
-        .filter(|window| window.pid().is_ok_and(|window_pid| window_pid == pid))
-        .filter(|window| !window.is_minimized().unwrap_or(false))
-        .max_by_key(|window| {
-            let title_match = window_title
-                .is_some_and(|expected| window.title().is_ok_and(|title| title.trim() == expected));
-            let area =
-                u64::from(window.width().unwrap_or(0)) * u64::from(window.height().unwrap_or(0));
-            (title_match, area)
-        })
-        .ok_or_else(|| "meeting window not found".to_string())?;
-
-    window.capture_image().map_err(|error| error.to_string())
+/// Captures the meeting window of an app found by name, helpers included, for when
+/// accessibility could not single out its process (Teams hides its call from accessibility
+/// while it is not the front app).
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn capture_app_meeting_window(app_name: &str) -> Result<RgbaImage, String> {
+    capture_owned_window(&[WindowOwner::AppName(app_name)], None)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn capture_meeting_window(_pid: i32, _window_title: Option<&str>) -> Result<RgbaImage, String> {
+    Err("screen share capture is not supported on this platform".to_string())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn capture_app_meeting_window(_app_name: &str) -> Result<RgbaImage, String> {
     Err("screen share capture is not supported on this platform".to_string())
 }
 
@@ -181,6 +333,121 @@ pub fn encode_capture_jpeg(image: &RgbaImage) -> Result<(Vec<u8>, u32, u32), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn window(pid: u32, app: &str, title: &str, size: (u32, u32), z: i32) -> WindowCandidate {
+        WindowCandidate {
+            pid,
+            app_name: app.into(),
+            title: title.into(),
+            width: size.0,
+            height: size.1,
+            z,
+            minimized: false,
+        }
+    }
+
+    #[test]
+    fn prefers_the_teams_call_window_over_its_main_window() {
+        // As the probe saw new Teams during a call: same size, the call window in front.
+        let windows = [
+            window(
+                2441,
+                "Microsoft Teams",
+                "Weekly 1:1 | Org | me@example.com",
+                (1680, 930),
+                17,
+            ),
+            window(
+                2441,
+                "Microsoft Teams",
+                "Chat | Project | Org | me@example.com",
+                (1680, 930),
+                11,
+            ),
+        ];
+        let owners = [WindowOwner::Pid(2441)];
+        assert_eq!(choose_meeting_window(&windows, &owners, None), Some(0));
+        // Whatever the stacking order, the main window loses.
+        let reversed = [windows[1].clone(), windows[0].clone()];
+        assert_eq!(choose_meeting_window(&reversed, &owners, None), Some(1));
+    }
+
+    #[test]
+    fn an_inspected_title_wins() {
+        let windows = [
+            window(7, "Google Chrome", "Docs", (1800, 1100), 5),
+            window(7, "Google Chrome", "Meet - abc-defg-hij", (1200, 800), 3),
+        ];
+        let owners = [WindowOwner::Pid(7)];
+        assert_eq!(
+            choose_meeting_window(&windows, &owners, Some("Docs")),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn prefers_a_browser_window_on_a_meeting_tab() {
+        let windows = [
+            window(7, "Google Chrome", "Product review", (1800, 1130), 19),
+            window(
+                7,
+                "Google Chrome",
+                "Meet - abc-defg-hij - Google Chrome",
+                (1200, 800),
+                3,
+            ),
+        ];
+        assert_eq!(
+            choose_meeting_window(&windows, &[WindowOwner::Pid(7)], None),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn matches_helper_processes_by_app_name_and_skips_small_and_minimized_windows() {
+        let mut minimized = window(3, "Microsoft Teams", "Weekly | Org", (1680, 930), 9);
+        minimized.minimized = true;
+        let windows = [
+            window(1, "Anarlog", "", (76, 209), 20),
+            window(
+                2,
+                "Microsoft Teams WebView",
+                "Weekly 1:1 | Org",
+                (1280, 720),
+                4,
+            ),
+            minimized,
+            window(4, "Microsoft Teams Classic Helper Tool", "", (40, 40), 30),
+            window(5, "Microsoft Teamsy", "Other", (1900, 1000), 1),
+        ];
+        let owners = [WindowOwner::AppName("Microsoft Teams")];
+        assert_eq!(choose_meeting_window(&windows, &owners, None), Some(1));
+        assert_eq!(
+            choose_meeting_window(&windows, &[WindowOwner::AppName("Zoom")], None),
+            None
+        );
+    }
+
+    #[test]
+    fn a_small_window_is_still_better_than_none() {
+        let windows = [window(9, "zoom.us", "Zoom Meeting", (180, 120), 2)];
+        assert_eq!(
+            choose_meeting_window(&windows, &[WindowOwner::Pid(9)], None),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn ranks_titles() {
+        assert_eq!(meeting_title_rank(""), 0);
+        assert_eq!(
+            meeting_title_rank("Calendar | Calendar | Org | me@example.com"),
+            0
+        );
+        assert_eq!(meeting_title_rank("Weekly 1:1 | Org | me@example.com"), 1);
+        assert_eq!(meeting_title_rank("Zoom Meeting"), 2);
+        assert_eq!(meeting_title_rank("Meet - abc-defg-hij"), 2);
+    }
 
     fn slide(shade: u8) -> RgbaImage {
         RgbaImage::from_fn(320, 180, |x, _| {

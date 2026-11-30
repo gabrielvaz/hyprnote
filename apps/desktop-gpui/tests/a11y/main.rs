@@ -96,7 +96,10 @@ impl Harness {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                         point(px(0.), px(0.)),
-                        size(px(910.), px(600.)),
+                        // Tall enough that the sidebar's Home / Record / New note / Chat entries
+                        // leave the timeline room for today's notes, which it only lays out
+                        // while visible.
+                        size(px(910.), px(800.)),
                     ))),
                     focus: false,
                     show: false,

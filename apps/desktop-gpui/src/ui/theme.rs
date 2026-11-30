@@ -4,6 +4,10 @@ use gpui::{
 
 include!(concat!(env!("OUT_DIR"), "/tokens.rs"));
 
+/// The primary accent (Tailwind blue-500) for non-recording highlights such as the dictation
+/// pill's waveform. Recording indicators keep their own red. Switch it here to restyle them all.
+pub const ACCENT_PRIMARY: u32 = 0x3b82f6;
+
 /// Tailwind's `font-medium`. font-kit reads San Francisco's Medium face as weight 530, so a
 /// 500 request would fall back to Regular there.
 pub const MEDIUM: FontWeight = FontWeight(if cfg!(target_os = "macos") {
@@ -15,6 +19,8 @@ pub const MEDIUM: FontWeight = FontWeight(if cfg!(target_os = "macos") {
 pub struct UiFonts {
     sans: SharedString,
     mono: SharedString,
+    /// The note title's display serif: New York on macOS, else Georgia or a system serif.
+    serif: SharedString,
 }
 
 impl Global for UiFonts {}
@@ -27,6 +33,15 @@ impl UiFonts {
             Self {
                 sans: ".SystemUIFont".into(),
                 mono: ".AppleSystemUIFontMonospaced".into(),
+                serif: resolve_serif(
+                    cx.text_system(),
+                    &[
+                        ".AppleSystemUIFontSerif",
+                        "New York",
+                        "Georgia",
+                        "Times New Roman",
+                    ],
+                ),
             }
         } else {
             let text_system = cx.text_system();
@@ -52,6 +67,16 @@ impl UiFonts {
                         "Consolas",
                         "DejaVu Sans Mono",
                         "Liberation Mono",
+                    ],
+                ),
+                serif: resolve_serif(
+                    text_system,
+                    &[
+                        "Georgia",
+                        "serif",
+                        "Noto Serif",
+                        "DejaVu Serif",
+                        "Liberation Serif",
                     ],
                 ),
             }
@@ -88,6 +113,20 @@ fn resolve_family(text_system: &TextSystem, families: &[&'static str]) -> Shared
         .get_font_for_id(id)
         .expect("resolved system font")
         .family
+}
+
+/// The first family that resolves to a real face rather than the text system's fallback.
+fn resolve_serif(text_system: &TextSystem, families: &[&'static str]) -> SharedString {
+    let fallback = text_system.resolve_font(&font("anarlog-missing-font-probe"));
+    families
+        .iter()
+        .find(|family| text_system.resolve_font(&font(**family)) != fallback)
+        .map(|family| SharedString::from(*family))
+        .unwrap_or_else(|| "Georgia".into())
+}
+
+pub fn serif_font(cx: &App) -> SharedString {
+    cx.global::<UiFonts>().serif.clone()
 }
 
 pub fn system_font(cx: &App) -> SharedString {

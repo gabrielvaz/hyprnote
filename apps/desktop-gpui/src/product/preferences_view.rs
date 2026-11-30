@@ -71,6 +71,9 @@ pub struct PreferencesView {
     pub(super) dictionary_input: Entity<TextInput>,
     pub(super) spoken_input: Entity<TextInput>,
     pub(super) spoken_index: Option<usize>,
+    /// Unlocked fork: "Your name", filled from the stored setting once it loads.
+    pub(super) user_name_input: Entity<TextInput>,
+    user_name_loaded: bool,
     cancellation: CancellationToken,
     status: Option<String>,
     active: bool,
@@ -86,6 +89,8 @@ pub struct PreferencesView {
     pub(super) ticket: super::ticket::Ticket,
     _subscriptions: Vec<Subscription>,
 }
+
+pub(super) const USER_NAME_KEY: &str = "user_display_name";
 
 impl EventEmitter<ServiceError> for PreferencesView {}
 impl EventEmitter<super::PlanRequired> for PreferencesView {}
@@ -115,6 +120,16 @@ impl PreferencesView {
                 cx.notify();
             }
         });
+        let user_name_input = cx.new(|cx| TextInput::new("Your name", cx).inline());
+        let user_name_subscription =
+            cx.subscribe(&user_name_input, |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Changed) && this.user_name_loaded {
+                    let name = input.read(cx).buffer.text.trim().to_owned();
+                    if this.text(USER_NAME_KEY) != name {
+                        this.set(USER_NAME_KEY, serde_json::json!(name), cx);
+                    }
+                }
+            });
         let dictation_try = cx.new(|cx| {
             TextInput::new("Click here, then use your dictation shortcut.", cx)
                 .inline()
@@ -127,10 +142,13 @@ impl PreferencesView {
             dictionary_subscription,
             spoken_subscription,
             ticket_subscription,
+            user_name_subscription,
         ];
         if let Some(status) = crate::dictation::DictationStatus::global(cx) {
             subscriptions.push(cx.observe(&status, |_, _, cx| cx.notify()));
         }
+        let rename_notes = crate::workspace::rename_notes::model(cx);
+        subscriptions.push(cx.observe(&rename_notes, |_, _, cx| cx.notify()));
         // Leaving settings while it listens for a shortcut must not leave dictation paused.
         cx.on_release(|this: &mut Self, cx| {
             if this.recording_shortcut {
@@ -150,6 +168,8 @@ impl PreferencesView {
             dictionary_input,
             spoken_input,
             spoken_index: None,
+            user_name_input,
+            user_name_loaded: false,
             cancellation: CancellationToken::new(),
             status: None,
             active: true,
@@ -211,6 +231,7 @@ impl PreferencesView {
                         Ok(snapshot) => {
                             this.status = None;
                             this.snapshot = Some(snapshot);
+                            this.load_user_name(cx);
                             cx.notify();
                         }
                         Err(error) => this.fail(error, cx),
@@ -232,6 +253,16 @@ impl PreferencesView {
             let _ = watch.unsubscribe().await;
         })
         .detach();
+    }
+
+    fn load_user_name(&mut self, cx: &mut Context<Self>) {
+        if self.user_name_loaded {
+            return;
+        }
+        let name = self.text(USER_NAME_KEY);
+        self.user_name_input
+            .update(cx, |input, cx| input.set_text(name, cx));
+        self.user_name_loaded = true;
     }
 
     fn fail(&mut self, error: ServiceError, cx: &mut Context<Self>) {

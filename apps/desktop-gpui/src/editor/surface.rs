@@ -33,8 +33,9 @@ pub struct BlockStyle {
 }
 
 impl BlockStyle {
+    /// Nested lists step ~32px (28 per depth + 4 per list), like Granola/Notion.
     fn indent(&self) -> usize {
-        self.depth * 20 + self.lists * 4
+        self.depth * 28 + self.lists * 4
     }
 
     fn child(&self, node: &NodeRef, index: usize) -> Self {
@@ -449,11 +450,19 @@ pub fn render_row(
     let colors = theme(window);
     let title = place == RowPlace::Title;
     let mut base = window.text_style().to_run(0);
-    base.color = if row.style.quotes.is_empty() {
+    base.color = if !row.style.quotes.is_empty() {
+        colors.muted_foreground
+    } else if title || row.kind == "heading" {
         colors.foreground
     } else {
-        colors.muted_foreground
+        // Body copy reads a touch softer than headings, like Granola.
+        colors.foreground.opacity(0.84)
     };
+    if title {
+        // The note title: a regular-weight display serif (New York on macOS).
+        base.font.family = crate::ui::theme::serif_font(cx);
+        base.font.weight = FontWeight::NORMAL;
+    }
     if row.style.done {
         base.color.a *= 0.5;
     }
@@ -471,11 +480,10 @@ pub fn render_row(
     let font_size = if rule {
         1.
     } else if title {
-        24.
+        31.
     } else if row.kind == "heading" {
         match row.level {
-            1 => 20.,
-            2 => 18.,
+            1 | 2 => 17.,
             _ => 16.,
         }
     } else if row.kind == "codeBlock" {
@@ -541,12 +549,8 @@ pub fn render_row(
         if row.kind == "codeBlock" {
             run.font.family = crate::ui::theme::monospace_font(cx);
         }
-        if row.kind == "heading" {
-            run.font.weight = if row.level == 1 {
-                FontWeight::BOLD
-            } else {
-                FontWeight::SEMIBOLD
-            };
+        if row.kind == "heading" && !title {
+            run.font.weight = FontWeight::SEMIBOLD;
         }
         runs.push(run);
     }
@@ -575,22 +579,42 @@ pub fn render_row(
     let line_height = if rule {
         1.
     } else if title {
-        30.
+        36.
     } else if row.kind == "heading" {
-        match row.level {
-            1 => 28.,
-            2 => 26.,
-            _ => 24.,
-        }
+        26.
     } else if row.kind == "codeBlock" {
         20.
     } else {
-        24.
+        // ~1.55 at 16px.
+        25.
     };
     let inset = if place == RowPlace::Cell { 0. } else { 12. };
     let indent = row.style.indent() as f32;
     let marker_left = inset + indent - 24.;
     let marker_color = colors.foreground.opacity(0.65);
+    // List markers sit in the muted text color, like Granola/Notion.
+    let list_marker_color = colors.muted_foreground;
+    // Extra air above each list item and before headings; padding (not margin) so the
+    // measured row height includes it.
+    let extra_top = if title || rule {
+        0.
+    } else if row.kind == "heading" {
+        // ~28px above headings with the previous row's bottom padding.
+        24.
+    } else if !row.style.marker.is_empty() {
+        2.
+    } else {
+        0.
+    };
+    let pad_top = if title {
+        24.
+    } else {
+        font_size * 0.125 + extra_top
+    };
+    // The text column starts here; markers hang to its left so wrapped lines align.
+    let text_left = inset + indent;
+    // Vertical center of the row's first line.
+    let first_line_center = pad_top + line_height / 2.;
     div()
         .relative()
         .w_full()
@@ -619,20 +643,23 @@ pub fn render_row(
             ),
             // Padding, not margin: a list item's margin collapses out of its measured height.
             // Measured against shipping: 1rem below plus the next heading's leading.
+            // Generous room above the display title; tighter below so the pills/body follow it.
             _ if title => div
-                .pt(px(4.))
-                .pb(px(19.))
+                .pt(px(pad_top))
+                .pb(px(12.))
                 .pl(px(inset + indent))
                 .pr(px(inset)),
             _ => div
-                .py(px(font_size * 0.125))
+                .pt(px(pad_top))
+                .pb(px(font_size * 0.125))
                 .pl(px(inset + indent))
                 .pr(px(inset)),
         })
         .children(row.style.guides.iter().map(|offset| {
             div()
                 .absolute()
-                .left(px(inset + *offset as f32 - 16.5))
+                // Under the parent item's dot.
+                .left(px(inset + *offset as f32 - 11.5))
                 .top_0()
                 .bottom_0()
                 .w(px(1.))
@@ -647,6 +674,25 @@ pub fn render_row(
                 .w(px(3.))
                 .bg(colors.border)
         }))
+        // A small muted "#" hanging in the gutter, outside the text column.
+        .when(
+            row.kind == "heading" && place == RowPlace::Body && row.style.marker.is_empty(),
+            |view| {
+                view.child(
+                    gpui::div()
+                        .absolute()
+                        .top(px(pad_top))
+                        .left(px(text_left - 18.))
+                        .w(px(12.))
+                        .flex()
+                        .justify_end()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(colors.muted_foreground.opacity(0.55))
+                        .child("#"),
+                )
+            },
+        )
         .when(!row.style.marker.is_empty(), |div| {
             let marker = row.style.marker.clone();
             if matches!(marker.as_str(), "[ ]" | "[x]") {
@@ -672,7 +718,7 @@ pub fn render_row(
                         })
                         .absolute()
                         .left(px(marker_left))
-                        .top(px(font_size * 0.375))
+                        .top(px(font_size * 0.375 + extra_top))
                         .size(px(font_size))
                         .flex()
                         .items_center()
@@ -711,30 +757,44 @@ pub fn render_row(
                         }),
                 )
             } else if marker == "•" {
-                // Shipping's squircle -> hollow squircle -> small square by bullet depth, drawn square.
+                // Granola/Notion-style markers by bullet depth: dot, hollow circle, small
+                // square. Centered on the first line, ~8px before the text column.
                 let variant = row.style.bullets.saturating_sub(1) % 3;
-                let size = font_size * if variant == 2 { 0.42 } else { 0.5 };
+                let size = match variant {
+                    0 => 5.5,
+                    1 => 6.,
+                    _ => 4.5,
+                };
+                let gap = 8.;
                 div.child(
                     gpui::div()
                         .absolute()
-                        .left(px(marker_left + font_size * 0.5 - size / 2.))
-                        .top(px(font_size * 0.875 - size / 2.))
+                        .left(px(text_left - gap - size))
+                        .top(px(first_line_center - size / 2.))
                         .size(px(size))
-                        .when_else(
-                            variant == 1,
-                            |view| view.border(px(1.5)).border_color(marker_color),
-                            |view| view.bg(marker_color),
-                        ),
+                        .map(|view| match variant {
+                            0 => view.rounded_full().bg(list_marker_color),
+                            1 => view
+                                .rounded_full()
+                                .border(px(1.))
+                                .border_color(list_marker_color),
+                            _ => view.rounded(px(1.)).bg(list_marker_color),
+                        }),
                 )
             } else {
+                // Ordered markers: right-aligned against the text column, muted.
+                let right = text_left - 6.;
+                let left = (right - 28.).max(0.);
                 div.child(
                     gpui::div()
                         .absolute()
-                        .left(px(marker_left))
-                        .top(px(font_size * 0.125))
-                        .w(px(font_size))
-                        .text_center()
-                        .text_color(marker_color)
+                        .left(px(left))
+                        .top(px(pad_top))
+                        .w(px(right - left))
+                        .flex()
+                        .justify_end()
+                        .whitespace_nowrap()
+                        .text_color(list_marker_color)
                         .child(marker),
                 )
             }
@@ -743,7 +803,7 @@ pub fn render_row(
             view.child(
                 div()
                     .absolute()
-                    .top(px(font_size * 0.125))
+                    .top(px(pad_top))
                     .left(px(inset + indent))
                     .text_color(colors.muted_foreground.opacity(0.6))
                     .child(placeholder),
@@ -903,10 +963,10 @@ mod tests {
         let whole = ProjectedBlock::build(document.root.children.get(0).unwrap().clone());
         assert_eq!(whole.rows.len(), 4);
         for (index, (indent, guides, marker, bullets)) in [
-            (24, vec![], "•", 1),
-            (24, vec![], "•", 1),
-            (48, vec![24], "•", 2),
-            (48, vec![24], "", 2),
+            (32, vec![], "•", 1),
+            (32, vec![], "•", 1),
+            (64, vec![32], "•", 2),
+            (64, vec![32], "", 2),
         ]
         .into_iter()
         .enumerate()
@@ -947,9 +1007,9 @@ mod tests {
         let (indented, _, style) = block_layout(&model.document, 1).unwrap();
         assert!(Arc::ptr_eq(&node, &indented));
         assert_ne!(cached.style, style);
-        assert_eq!(style.indent(), 48);
+        assert_eq!(style.indent(), 64);
         assert_eq!(style.bullets, 2);
-        assert_eq!(style.guides, vec![24]);
+        assert_eq!(style.guides, vec![32]);
         model.indent_list(true).unwrap();
         let (restored, _, style) = block_layout(&model.document, 1).unwrap();
         assert!(Arc::ptr_eq(&node, &restored));
@@ -1010,7 +1070,7 @@ mod tests {
         let (_, _, nested) = block_layout(&document, 2).unwrap();
         assert_eq!(nested.depth, 4);
         assert_eq!(nested.bullets, 2);
-        assert_eq!(nested.indent(), 92);
-        assert_eq!(nested.guides, vec![44, 68]);
+        assert_eq!(nested.indent(), 124);
+        assert_eq!(nested.guides, vec![60, 92]);
     }
 }

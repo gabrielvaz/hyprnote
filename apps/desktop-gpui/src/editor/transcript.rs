@@ -36,7 +36,7 @@ use crate::{
         live::{CaptureMode, LiveMeeting, LiveState, SessionMode},
         model::Transcript,
         playback::{Command, State},
-        store::TranscriptStore,
+        store::{SELF_SPEAKER_ID, TranscriptStore, USER_NAME_SQL, self_speaker},
         upload::{Job, Phase, Uploads},
         widgets::{dancing_sticks, spinner},
     },
@@ -55,6 +55,8 @@ pub struct TranscriptView {
     segments: Vec<RenderedTranscriptSegment>,
     /// Each stored word's transcript, for edits and speaker assignment.
     word_transcripts: HashMap<String, Arc<str>>,
+    /// Unlocked fork: the label the user's microphone gets in calls.
+    self_label: String,
     loaded: bool,
     audio: Option<PathBuf>,
     error: Option<String>,
@@ -129,15 +131,7 @@ impl SegmentEditor {
 impl TranscriptView {
     pub fn new(runtime: RuntimeHandle, session: SessionId, cx: &mut Context<Self>) -> Self {
         // Humans named by speaker hints label their segments, as shipping's renderer does.
-        let reply = runtime.watch_query(
-            "SELECT t.id, t.started_at_ms, t.words_json, t.speaker_hints_json,
-               (SELECT json_group_array(json_object('id', h.id, 'name', h.name)) FROM humans h
-                WHERE h.deleted_at IS NULL AND instr(t.speaker_hints_json, h.id) > 0) AS humans
-             FROM transcripts t
-             WHERE t.session_id = ? AND t.deleted_at IS NULL ORDER BY t.started_at_ms, t.id"
-                .into(),
-            vec![json!(session)],
-        );
+        let reply = runtime.watch_query(stored_query().into(), vec![json!(session)]);
         let watch = cx.spawn(async move |this, cx| {
             let mut watch = match async { reply?.receive().await }.await {
                 Ok(watch) => watch,
@@ -160,9 +154,10 @@ impl TranscriptView {
                 if this
                     .update(cx, |this, cx| {
                         match rendered {
-                            Ok((segments, words)) => {
+                            Ok((segments, words, self_label)) => {
                                 this.segments = segments;
                                 this.word_transcripts = words;
+                                this.self_label = self_label;
                                 this.hovered = None;
                             }
                             Err(error) => this.error = Some(error),
@@ -199,6 +194,7 @@ impl TranscriptView {
             session,
             segments: Vec::new(),
             word_transcripts: HashMap::new(),
+            self_label: "You".into(),
             loaded: false,
             audio: None,
             error: None,
@@ -476,7 +472,10 @@ fn screen(job: Option<&Job>, live: Option<&LiveMeeting>, has_words: bool, audio:
     }
     let visible = has_words || live.is_some_and(|live| !live.segments.is_empty());
     let active = live.is_some_and(|live| live.mode == SessionMode::Active);
-    if active && live.is_some_and(|live| live.capture == CaptureMode::RecordOnly) {
+    // Unlocked fork: a batch recording transcribes its audio in ~1-minute chunks while it runs
+    // (`capture::repair_once`), so once the first chunk's words are stored they show as a
+    // transcript; the batch screen stays only until then.
+    if active && !visible && live.is_some_and(|live| live.capture == CaptureMode::RecordOnly) {
         return Screen::Batch {
             requested_live: false,
         };
@@ -502,7 +501,11 @@ fn screen(job: Option<&Job>, live: Option<&LiveMeeting>, has_words: bool, audio:
     Screen::Ready
 }
 
-type Rendered = (Vec<RenderedTranscriptSegment>, HashMap<String, Arc<str>>);
+type Rendered = (
+    Vec<RenderedTranscriptSegment>,
+    HashMap<String, Arc<str>>,
+    String,
+);
 
 fn segments(rows: &[Value]) -> Result<Rendered, String> {
     let parse = |row: &Value, key: &str| -> Result<Vec<Value>, String> {
@@ -511,6 +514,7 @@ fn segments(rows: &[Value]) -> Result<Rendered, String> {
     let mut transcripts = Vec::new();
     let mut word_transcripts = HashMap::new();
     let mut humans = Vec::new();
+    let user_name = rows.first().and_then(|row| row["user_name"].as_str());
     for row in rows {
         let id: Arc<str> = row["id"].as_str().unwrap_or_default().into();
         for human in parse(row, "humans")? {
@@ -548,15 +552,16 @@ fn segments(rows: &[Value]) -> Result<Rendered, String> {
                 .map_err(|error| error.to_string())?,
         );
     }
+    let self_label = self_speaker(user_name, &mut humans);
     let segments = render_transcript_segments(RenderTranscriptRequest {
         speaker_context: None,
         preview: None,
         transcripts,
         participant_human_ids: Vec::new(),
-        self_human_id: None,
+        self_human_id: Some(SELF_SPEAKER_ID.into()),
         humans,
     });
-    Ok((segments, word_transcripts))
+    Ok((segments, word_transcripts, self_label))
 }
 
 /// The word around `byte`: the run of non-whitespace it sits in or ends.
@@ -593,16 +598,33 @@ struct Row {
 /// Shipping's `mergeRenderedAndLiveSegments` then `mergeAdjacentSpeakerSegments`: stored words
 /// the live stream still carries come from the live side, and consecutive segments from one
 /// speaker join.
-fn merge(stored: &[RenderedTranscriptSegment], live: &[Arc<LiveTranscriptSegment>]) -> Vec<Row> {
+///
+/// Unlocked fork: as in the stored renderer, a call (microphone plus system audio) labels
+/// the microphone's unassigned speech `self_label` and numbers remote voices from two, so
+/// the live stream agrees with the saved transcript.
+fn merge(
+    stored: &[RenderedTranscriptSegment],
+    live: &[Arc<LiveTranscriptSegment>],
+    self_label: &str,
+) -> Vec<Row> {
     let live_ids: HashSet<&str> = live.iter().map(|segment| segment.id.as_str()).collect();
     let live_words: HashSet<&str> = live
         .iter()
         .flat_map(|segment| segment.words.iter().filter_map(|word| word.id.as_deref()))
         .collect();
-    let mut labeler = SpeakerLabeler::new();
+    let has_channel = |channel: ChannelProfile| {
+        stored.iter().any(|segment| segment.key.channel == channel)
+            || live.iter().any(|segment| segment.key.channel == channel)
+    };
+    let call = has_channel(ChannelProfile::DirectMic) && has_channel(ChannelProfile::RemoteParty);
+    let is_self = |key: &SegmentKey| {
+        call && key.channel == ChannelProfile::DirectMic && key.speaker_human_id.is_none()
+    };
+    let mut labeler =
+        SpeakerLabeler::new().with_first_unknown_speaker_number(if call { 2 } else { 1 });
     let mut rows: Vec<Row> = Vec::new();
     for segment in stored {
-        if segment.key.speaker_human_id.is_none() {
+        if segment.key.speaker_human_id.is_none() && !is_self(&segment.key) {
             labeler.unknown_speaker_number(&segment.key);
         }
         if live_ids.contains(segment.id.as_str()) {
@@ -620,7 +642,11 @@ fn merge(stored: &[RenderedTranscriptSegment], live: &[Arc<LiveTranscriptSegment
         rows.push(Row {
             id: segment.id.clone(),
             key: segment.key.clone(),
-            label: segment.speaker_label.clone().into(),
+            label: if is_self(&segment.key) {
+                self_label.to_owned().into()
+            } else {
+                segment.speaker_label.clone().into()
+            },
             start_ms: segment.start_ms,
             words,
             text: segment.text.clone(),
@@ -632,7 +658,11 @@ fn merge(stored: &[RenderedTranscriptSegment], live: &[Arc<LiveTranscriptSegment
             .find(|row| row.key == segment.key)
             .map(|row| row.label.clone())
             .unwrap_or_else(|| {
-                format!("Speaker {}", labeler.unknown_speaker_number(&segment.key)).into()
+                if is_self(&segment.key) {
+                    self_label.to_owned().into()
+                } else {
+                    format!("Speaker {}", labeler.unknown_speaker_number(&segment.key)).into()
+                }
             });
         rows.push(Row {
             id: segment.id.clone(),
@@ -661,14 +691,70 @@ fn merge(stored: &[RenderedTranscriptSegment], live: &[Arc<LiveTranscriptSegment
     merged
 }
 
+/// The session's stored transcripts with the humans their speaker hints name, as `segments`
+/// reads them; bound to the session id. Unlocked fork: shared with the meeting companion.
+pub(crate) fn stored_query() -> String {
+    format!(
+        "SELECT t.id, t.started_at_ms, t.words_json, t.speaker_hints_json,
+               (SELECT json_group_array(json_object('id', h.id, 'name', h.name)) FROM humans h
+                WHERE h.deleted_at IS NULL AND instr(t.speaker_hints_json, h.id) > 0) AS humans,
+               ({USER_NAME_SQL}) AS user_name
+             FROM transcripts t
+             WHERE t.session_id = ? AND t.deleted_at IS NULL ORDER BY t.started_at_ms, t.id"
+    )
+}
+
+/// Unlocked fork: one stored transcript line with the Transcript tab's speaker label, for the
+/// meeting companion while a batch recording transcribes in chunks.
+pub(crate) struct StoredLine {
+    pub id: String,
+    pub label: String,
+    pub is_self: bool,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub text: String,
+}
+
+/// The rows of `stored_query` as the Transcript tab labels and joins them.
+pub(crate) fn stored_lines(rows: &[Value]) -> Result<Vec<StoredLine>, String> {
+    let (stored, _, self_label) = segments(rows)?;
+    Ok(merge(&stored, &[], &self_label)
+        .into_iter()
+        .filter_map(|row| {
+            let text = if row.words.is_empty() {
+                normalize(&row.text)
+            } else {
+                normalize(
+                    &row.words
+                        .iter()
+                        .map(|word| word.text.trim())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                )
+            };
+            let end_ms = row.words.last().map_or(row.start_ms, |word| word.end_ms);
+            (!text.is_empty()).then(|| StoredLine {
+                is_self: row.key.channel == ChannelProfile::DirectMic
+                    && row.label.as_ref() == self_label,
+                id: row.id,
+                label: row.label.to_string(),
+                start_ms: row.start_ms,
+                end_ms,
+                text,
+            })
+        })
+        .collect())
+}
+
 /// Unlocked fork: the transcript as the note shows it while recording (stored words merged
 /// with the live stream, partial words included) as `(speaker, start ms, text)` lines, so the
 /// chat can answer questions about a meeting that is still being recorded.
 pub(crate) fn live_lines(
     stored: &[RenderedTranscriptSegment],
     live: &[Arc<LiveTranscriptSegment>],
+    self_label: &str,
 ) -> Vec<(String, i64, String)> {
-    merge(stored, live)
+    merge(stored, live, self_label)
         .into_iter()
         .filter_map(|row| {
             let text = if row.words.is_empty() {
@@ -874,6 +960,27 @@ fn waveform(colors: Theme) -> gpui::AnyElement {
         .size(px(36.))
         .text_color(colors.muted_foreground)
         .into_any_element()
+}
+
+/// Unlocked fork: the quiet line under a batch recording's chunk-transcribed words.
+fn chunk_notice(colors: Theme, amplitude: f32) -> impl IntoElement {
+    div()
+        .id("transcript-chunk-notice")
+        .pt_6()
+        .px_2()
+        .flex()
+        .items_center()
+        .gap_2()
+        .text_xs()
+        .text_color(colors.muted_foreground)
+        .child(dancing_sticks(
+            "transcript-chunk-sticks",
+            amplitude,
+            colors.muted_foreground,
+            (14., 10.),
+            (2., 2.),
+        ))
+        .child("Transcribing in 1-minute chunks · updates every minute")
 }
 
 /// Shipping's `LiveTranscriptInterruptedNotice`.
@@ -1114,6 +1221,7 @@ impl TranscriptView {
         merge(
             &self.segments,
             live.as_ref().map(|live| &live.segments[..]).unwrap_or(&[]),
+            &self.self_label,
         )
     }
 
@@ -1401,6 +1509,7 @@ impl TranscriptView {
         let rows = merge(
             &self.segments,
             live.as_ref().map(|live| &live.segments[..]).unwrap_or(&[]),
+            &self.self_label,
         );
         let words: Vec<(usize, usize, &str)> = rows
             .iter()
@@ -1570,7 +1679,8 @@ impl Render for TranscriptView {
                 )
                 .into_any_element(),
                 "Batch transcription mode",
-                "Recording continues. Your transcript will be generated after you stop.",
+                "Recording continues. The first words appear here after about a minute, \
+                 then the transcript updates every minute.",
             )),
             Screen::Empty {
                 audio: _,
@@ -1653,9 +1763,14 @@ impl Render for TranscriptView {
             ),
             Screen::Ready => {
                 let paused = live.as_ref().and_then(|live| live.paused.clone());
+                // Unlocked fork: a batch recording's words arrive one ~1-minute chunk at a time.
+                let chunked = live.as_ref().is_some_and(|live| {
+                    live.mode == SessionMode::Active && live.capture == CaptureMode::RecordOnly
+                });
                 let rows = merge(
                     &self.segments,
                     live.as_ref().map(|live| &live.segments[..]).unwrap_or(&[]),
+                    &self.self_label,
                 );
                 self.order = rows.iter().map(|row| row.id.clone()).collect();
                 // Shipping edits and seeks only once the meeting is over.
@@ -1804,7 +1919,8 @@ impl Render for TranscriptView {
                             }))
                             .px_1()
                             .pt_2()
-                            .pb(px(80.))
+                            // Clear of the floating chat bar and Record button.
+                            .pb(crate::ui::NOTE_BOTTOM_CLEARANCE)
                             // Selectable words record themselves as they paint, in order.
                             .child(
                                 canvas(|_, _, _| (), move |_, (), _, _| texts.borrow_mut().clear())
@@ -1820,10 +1936,26 @@ impl Render for TranscriptView {
                                         .child(format!("Transcript unavailable: {error}")),
                                 )
                             })
-                            .children(children)
-                            .when_some(paused, |view, message| {
-                                view.child(div().pt_8().child(paused_notice(colors, message)))
-                            })
+                            // The rows sit in the note's centered readable column.
+                            .child(
+                                div().w_full().flex().justify_center().child(
+                                    div()
+                                        .w_full()
+                                        .max_w(crate::ui::NOTE_MAX_WIDTH)
+                                        .children(children)
+                                        .when_some(paused, |view, message| {
+                                            view.child(
+                                                div().pt_8().child(paused_notice(colors, message)),
+                                            )
+                                        })
+                                        .when(chunked, |view| {
+                                            view.child(chunk_notice(
+                                                colors,
+                                                live.as_ref().map_or(0., |live| live.amplitude),
+                                            ))
+                                        }),
+                                ),
+                            )
                             .child(
                                 div()
                                     .id("note-transcript-scroll-anchor")
@@ -2451,7 +2583,7 @@ mod tests {
             ]).to_string(),
             "speaker_hints_json": "[]"
         })];
-        let (segments, words) = segments(&rows).unwrap();
+        let (segments, words, _) = segments(&rows).unwrap();
         assert_eq!(words.get("c").map(AsRef::as_ref), Some("t"));
         assert_eq!(segments.len(), 2);
         assert_eq!(segments[0].text.trim(), "Hello there.");
@@ -2486,6 +2618,44 @@ mod tests {
     }
 
     #[test]
+    fn live_call_labels_the_microphone_with_the_users_name() {
+        let live = |id: &str, channel: ChannelProfile, speaker_index: i32, start_ms: i64| {
+            Arc::new(LiveTranscriptSegment {
+                id: id.into(),
+                key: SegmentKey {
+                    channel,
+                    speaker_index: Some(speaker_index),
+                    speaker_human_id: None,
+                },
+                start_ms,
+                end_ms: start_ms + 500,
+                text: id.into(),
+                words: Vec::new(),
+            })
+        };
+        let segments = vec![
+            live("remote", ChannelProfile::RemoteParty, 0, 0),
+            live("mic", ChannelProfile::DirectMic, 0, 1_000),
+            live("other", ChannelProfile::RemoteParty, 1, 2_000),
+        ];
+
+        let labels = |rows: Vec<Row>| {
+            rows.into_iter()
+                .map(|row| row.label.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(merge(&[], &segments, "Alex")),
+            ["Speaker 2", "Alex", "Speaker 3"]
+        );
+        // Microphone only: an in-person meeting keeps its diarized speakers.
+        assert_eq!(
+            labels(merge(&[], &segments[1..2], "Alex")),
+            ["Speaker 1"]
+        );
+    }
+
+    #[test]
     fn live_words_replace_stored_ones_and_one_speaker_stays_one_segment() {
         let key = SegmentKey {
             channel: ChannelProfile::DirectMic,
@@ -2513,7 +2683,7 @@ mod tests {
             text: String::new(),
             words: vec![word(Some("b"), " there", true), word(None, " frie", false)],
         })];
-        let rows = merge(&stored, &live);
+        let rows = merge(&stored, &live, "You");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].label.as_ref(), "Speaker 1");
         let (text, highlights, _) = row_text(&rows[0], None, None, false, gpui::black());
@@ -2575,11 +2745,13 @@ mod tests {
         );
         live.capture = CaptureMode::RecordOnly;
         assert_eq!(
-            screen(None, Some(&live), true, false),
+            screen(None, Some(&live), false, false),
             Screen::Batch {
                 requested_live: false
             }
         );
+        // Unlocked fork: chunk-transcribed words show while a batch recording runs.
+        assert_eq!(screen(None, Some(&live), true, false), Screen::Ready);
         live.capture = CaptureMode::FallbackRecordOnly;
         live.paused = Some("paused".into());
         assert_eq!(

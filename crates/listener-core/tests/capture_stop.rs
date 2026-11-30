@@ -103,6 +103,7 @@ fn recording(session_id: &str) -> SessionParams {
         participant_human_ids: vec![],
         self_human_id: None,
         speaker_assignments: vec![],
+        live_preview: false,
     }
 }
 

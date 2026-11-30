@@ -3,20 +3,21 @@
 //! while a meeting is listening. Decisions live in `meeting::schedule`; this file only feeds
 //! them the clock, the calendar, the capture phase and the meeting-app adapter.
 
-use std::{collections::VecDeque, sync::Arc, time::Duration};
+use std::{collections::VecDeque, rc::Rc, sync::Arc, time::Duration};
 
 use desktop_runtime::{CancellationToken, Result, RuntimeHandle, SessionId};
 use futures::{
     FutureExt,
     future::{Either, select},
 };
-use gpui::{Context, Task};
+use gpui::{AppContext, Context, Task};
 use serde_json::{Value, json};
 
 use super::ApplicationView;
 use crate::{
     meeting::{
         capture::Phase,
+        companion::{CompanionDeps, CompanionEvent, SnapshotStatus},
         host,
         model::failure,
         schedule::{
@@ -123,6 +124,8 @@ pub(super) struct MeetingSchedule {
     capture: Option<(SessionId, Vec<Task<()>>)>,
     disclosure: Option<Task<()>>,
     disclosed: VecDeque<SessionId>,
+    /// Unlocked fork: meetings whose automatic snapshots were turned off from the companion.
+    screens_off: Vec<SessionId>,
 }
 
 fn now_ms() -> i64 {
@@ -275,6 +278,7 @@ impl ApplicationView {
             // A new recording invalidates any earlier "Did your meeting end?" countdown.
             self.schedule.prompts.cancel(&session);
             self.schedule.triggers.clear();
+            self.capture_start_triggers(session.clone(), cx);
             self.start_meeting_capture(session, cx);
         }
         if self.schedule.started {
@@ -403,7 +407,7 @@ impl ApplicationView {
     }
 
     /// Shipping's `triggerAppIds`: detection's triggers plus apps auto-stop found on the call.
-    fn triggers(&self, cx: &gpui::App) -> Vec<String> {
+    pub(super) fn triggers(&self, cx: &gpui::App) -> Vec<String> {
         let mut triggers = crate::meeting::schedule::notices(cx)
             .map(|notices| notices.trigger_apps(cx))
             .unwrap_or_default();
@@ -422,6 +426,48 @@ impl ApplicationView {
             .and_then(|cloud| cloud.scope().account_id)
     }
 
+    /// However the recording started (sidebar, note, prompt, schedule), the apps already holding
+    /// the microphone are the call it belongs to: detection never reports an app again while it
+    /// keeps the microphone, so without this a recording started by hand has no triggers and
+    /// nothing stops it when the call ends.
+    fn capture_start_triggers(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        let Some(apps) = self.meeting_apps(cx) else {
+            return;
+        };
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let mic = cx
+                .background_spawn(async move { apps.mic_apps().await })
+                .await;
+            let mic = match mic {
+                Ok(mic) => mic,
+                Err(error) => {
+                    tracing::warn!(%error, "failed to read microphone usage at capture start");
+                    return;
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                if !this.listening(&session) {
+                    return;
+                }
+                let policy =
+                    crate::meeting::automation::notify::Prefs(this.schedule.preferences.as_deref())
+                        .detection();
+                let found = crate::meeting::automation::apps::capture_start_triggers(&mic, &policy);
+                if found.is_empty() {
+                    return;
+                }
+                this.meeting_mic_started(&found, cx);
+                if let Err(error) =
+                    crate::meeting::automation::apps::record_source_apps(&runtime, session, found)
+                {
+                    tracing::warn!(%error, "meeting apps at capture start not recorded");
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Entry point for meeting detection: apps that started using the microphone. While a
     /// meeting is listening they become its triggers (shipping's `captureTriggerApps`).
     pub fn meeting_mic_started(&mut self, apps: &[MicApp], cx: &mut Context<Self>) {
@@ -429,7 +475,13 @@ impl ApplicationView {
         if !matches!(phase, Phase::Listening | Phase::Loading) {
             return;
         }
-        if apps.iter().any(|app| self.triggers(cx).contains(&app.id)) {
+        // A fallback stop waits for every app to leave the microphone.
+        let fallback = self
+            .schedule
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.fallback);
+        if fallback || apps.iter().any(|app| self.triggers(cx).contains(&app.id)) {
             self.schedule.pending = None;
             self.schedule.pending_task = None;
             if let Some(session) = &session {
@@ -462,7 +514,7 @@ impl ApplicationView {
             apps,
             self.schedule.pending.as_ref(),
         ) {
-            self.confirm_auto_stop(auto_stop::CONFIRM_DELAY, pending, cx);
+            self.confirm_auto_stop(pending.delay(), pending, cx);
         }
     }
 
@@ -477,10 +529,7 @@ impl ApplicationView {
                 this.schedule.flag("auto_stop_meetings", true)
                     && this.schedule.pending.as_ref() == Some(&pending)
                     && this.live_phase() == (Phase::Listening, Some(pending.session.clone()))
-                    && pending
-                        .candidates
-                        .iter()
-                        .any(|id| this.triggers(cx).contains(id))
+                    && pending.applies(&this.triggers(cx))
             };
             if !this
                 .update(cx, |this, cx| current(this, cx))
@@ -518,11 +567,10 @@ impl ApplicationView {
                             return;
                         }
                         match pending.decide(&this.triggers(cx), inspections.as_deref()) {
-                            Verdict::Recheck => this.confirm_auto_stop(
-                                auto_stop::CONFIRM_DELAY,
-                                pending.clone(),
-                                cx,
-                            ),
+                            Verdict::Recheck => {
+                                this.confirm_auto_stop(pending.delay(), pending.clone(), cx)
+                            }
+                            Verdict::Keep => this.schedule.pending = None,
                             Verdict::Prompt => {
                                 this.schedule.pending = None;
                                 this.show_meeting_ended_prompt(&pending, cx);
@@ -599,6 +647,8 @@ impl ApplicationView {
         let tasks = vec![
             self.capture_chat(session.clone(), apps.clone(), cx),
             self.capture_screens(session.clone(), apps.clone(), cx),
+            self.provisional_title(session.clone(), apps.clone(), cx),
+            self.capture_active_speakers(session.clone(), apps.clone(), cx),
         ];
         self.schedule.capture = Some((session.clone(), tasks));
         if self.schedule.flag("consent_auto_send_chat", false)
@@ -675,6 +725,69 @@ impl ApplicationView {
         })
     }
 
+    /// Unlocked fork: who the meeting app shows speaking, sampled about once a second for the
+    /// whole recording, so the final transcript's remote voices can be named after the meeting
+    /// (`meeting::active_speakers`). The user's own name (the "Your name" setting) never counts.
+    fn capture_active_speakers(
+        &mut self,
+        session: SessionId,
+        apps: Arc<dyn MeetingApps>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        use crate::meeting::active_speakers;
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            active_speakers::resume(&runtime, &session).await;
+            let mut last_persist = std::time::Instant::now();
+            let mut dirty = false;
+            let mut lit = false;
+            loop {
+                let Ok(user_name) = this.update(cx, |this, _| {
+                    this.schedule
+                        .preferences
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.get("user_display_name"))
+                        .and_then(|setting| setting.value.as_str().map(str::to_owned))
+                        .filter(|name| !name.trim().is_empty())
+                }) else {
+                    return;
+                };
+                match apps.active_speakers().await {
+                    Err(error) => tracing::debug!(%error, "failed to read the active speaker"),
+                    Ok(calls) => {
+                        let mut names = Vec::new();
+                        let mut selves: Vec<String> = user_name.into_iter().collect();
+                        let mut platform = None;
+                        for call in calls {
+                            platform.get_or_insert_with(|| records::platform_key(&call.platform));
+                            names.extend(call.names);
+                            selves.extend(call.self_names);
+                        }
+                        if active_speakers::record(&session, now_ms(), platform, &names, &selves) {
+                            tracing::info!(
+                                "meeting app shows the active speaker; naming remote voices"
+                            );
+                        }
+                        tracing::trace!(?names, "active speakers");
+                        // Only a recording the app showed someone speaking in is stored.
+                        dirty |= !names.is_empty() || lit;
+                        lit = !names.is_empty();
+                    }
+                }
+                if dirty && last_persist.elapsed() >= active_speakers::PERSIST_EVERY {
+                    if let Err(error) = active_speakers::persist(&runtime, &session).await {
+                        tracing::warn!(%error, "failed to store the active-speaker timeline");
+                    }
+                    last_persist = std::time::Instant::now();
+                    dirty = false;
+                }
+                cx.background_executor()
+                    .timer(active_speakers::SAMPLE_INTERVAL)
+                    .await;
+            }
+        })
+    }
+
     fn capture_screens(
         &mut self,
         session: SessionId,
@@ -688,7 +801,10 @@ impl ApplicationView {
             let mut reset = true;
             let mut warned = false;
             loop {
-                let enabled = |this: &Self| this.schedule.flag("capture_shared_screens", false);
+                let enabled = |this: &Self| {
+                    this.schedule.flag("capture_shared_screens", false)
+                        && !this.schedule.screens_off.contains(&session)
+                };
                 let Ok(on) = this.update(cx, |this, _| enabled(this)) else {
                     return;
                 };
@@ -715,35 +831,12 @@ impl ApplicationView {
                         _ if !on => reset = true,
                         Err(error) => tracing::warn!(%error, "failed to capture shared screen"),
                         Ok(share) => {
-                            if let Some(jpeg) = share.jpeg {
-                                let captured_at = now_iso();
-                                let name = format!(
-                                    "shared-screen-{}.jpg",
-                                    captured_at.replace([':', '.'], "-")
-                                );
-                                let saved =
-                                    attachments.import_bytes(session.clone(), name, jpeg).await;
-                                let statement = saved.map(|saved| {
-                                    records::screen_statement(
-                                        &session.0,
-                                        &saved.id,
-                                        share.platform.as_ref(),
-                                        share.width,
-                                        share.height,
-                                        &captured_at,
-                                        now_ms(),
-                                    )
-                                });
-                                let result = match statement {
-                                    Ok(statement) => transact(&runtime, vec![statement])
-                                        .await
-                                        .map_err(|error| error.to_string()),
-                                    Err(error) => Err(error),
-                                };
-                                if let Err(error) = result {
-                                    reset = true;
-                                    tracing::warn!(%error, "failed to persist shared screen");
-                                }
+                            if share.jpeg.is_some()
+                                && let Err(error) =
+                                    persist_screen(&runtime, &attachments, &session, share).await
+                            {
+                                reset = true;
+                                tracing::warn!(%error, "failed to persist shared screen");
                             }
                         }
                     }
@@ -753,6 +846,114 @@ impl ApplicationView {
                     .await;
             }
         })
+    }
+
+    /// Unlocked fork: what the meeting companion needs to list this meeting's snapshots and to
+    /// reach back into the application.
+    pub(super) fn companion_deps(&self, cx: &mut Context<Self>) -> CompanionDeps {
+        let weak = cx.weak_entity();
+        let main = self.window;
+        CompanionDeps {
+            runtime: self.runtime.clone(),
+            attachments: crate::editor::AttachmentService::new(
+                self.runtime.clone(),
+                self.editor_vault.clone(),
+            ),
+            on_event: Rc::new(move |event: &CompanionEvent, cx: &mut gpui::App| {
+                let event = event.clone();
+                let weak = weak.clone();
+                let _ = cx.update_window(main, |_, window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.companion_event(event, window, cx));
+                });
+            }),
+        }
+    }
+
+    fn companion_event(
+        &mut self,
+        event: CompanionEvent,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            // The host stops capture itself.
+            CompanionEvent::Stop => {}
+            CompanionEvent::OpenNote(session) => {
+                self.show_main(window, cx);
+                self.workspace
+                    .update(cx, |workspace, cx| workspace.open_session(session, cx));
+            }
+            CompanionEvent::TakeSnapshot(session) => self.take_snapshot_now(session, cx),
+            CompanionEvent::SetAutoSnapshots(session, on) => {
+                self.schedule.screens_off.retain(|off| off != &session);
+                if !on {
+                    self.schedule.screens_off.push(session.clone());
+                }
+                self.push_snapshot_status(&session, cx);
+            }
+            CompanionEvent::OpenScreenRecordingSettings => {
+                cx.open_url(crate::meeting::companion::SCREEN_SETTINGS_URL);
+            }
+            CompanionEvent::RefreshSnapshots(session) => self.push_snapshot_status(&session, cx),
+            CompanionEvent::OpenMeetingSettings => {
+                self.show_main(window, cx);
+                self.workspace.update(cx, |workspace, cx| {
+                    workspace.open_route(Route::settings("meetings"), true, cx)
+                });
+            }
+        }
+    }
+
+    fn push_snapshot_status(&mut self, session: &SessionId, cx: &mut Context<Self>) {
+        let apps = self.meeting_apps(cx);
+        let status = SnapshotStatus {
+            available: apps.is_some(),
+            auto_setting: self.schedule.flag("capture_shared_screens", false),
+            off_for_meeting: self.schedule.screens_off.contains(session),
+            permission_denied: apps.is_some_and(|apps| apps.screen_recording_denied()),
+            live_preview_off: !self.schedule.flag("live_preview_apple_speech", false),
+        };
+        self.meeting_host.update_companion(cx, |companion, cx| {
+            companion.set_snapshot_status(status, cx)
+        });
+    }
+
+    /// The companion's "Take snapshot": the meeting window now, shared screen or not, saved
+    /// exactly like an automatic snapshot.
+    fn take_snapshot_now(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        let finish =
+            |this: &mut Self, result: std::result::Result<(), String>, cx: &mut Context<Self>| {
+                this.meeting_host
+                    .update_companion(cx, |companion, cx| companion.snapshot_finished(result, cx));
+            };
+        let Some(apps) = self.meeting_apps(cx) else {
+            finish(self, Err("snapshots aren't available here".into()), cx);
+            return;
+        };
+        if apps.screen_recording_denied() {
+            self.push_snapshot_status(&session, cx);
+            finish(
+                self,
+                Err("Screen Recording permission is missing".into()),
+                cx,
+            );
+            return;
+        }
+        let triggers = self.triggers(cx);
+        let runtime = self.runtime.clone();
+        let attachments =
+            crate::editor::AttachmentService::new(runtime.clone(), self.editor_vault.clone());
+        cx.spawn(async move |this, cx| {
+            let result = match apps.capture_window_now(triggers).await {
+                Ok(share) => persist_screen(&runtime, &attachments, &session, share).await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = &result {
+                tracing::warn!(%error, "failed to take a meeting snapshot");
+            }
+            let _ = this.update(cx, |this, cx| finish(this, result, cx));
+        })
+        .detach();
     }
 
     /// Shipping's `sendMeetingRecordingDisclosure`: up to 30 attempts a second apart while
@@ -852,6 +1053,35 @@ async fn transact(
         .await
 }
 
+/// Saves a captured meeting window into the note's attachments and its shared screens.
+async fn persist_screen(
+    runtime: &RuntimeHandle,
+    attachments: &crate::editor::AttachmentService,
+    session: &SessionId,
+    share: apps::ScreenShare,
+) -> std::result::Result<(), String> {
+    let Some(jpeg) = share.jpeg else {
+        return Err("no image was captured".into());
+    };
+    let captured_at = now_iso();
+    let name = format!("shared-screen-{}.jpg", captured_at.replace([':', '.'], "-"));
+    let saved = attachments
+        .import_bytes(session.clone(), name, jpeg)
+        .await?;
+    let statement = records::screen_statement(
+        &session.0,
+        &saved.id,
+        share.platform.as_ref(),
+        share.width,
+        share.height,
+        &captured_at,
+        now_ms(),
+    );
+    transact(runtime, vec![statement])
+        .await
+        .map_err(|error| error.to_string())
+}
+
 /// Stores new chat and the consent replies among it; true when someone declined.
 async fn persist_chat(
     runtime: &RuntimeHandle,
@@ -938,7 +1168,6 @@ async fn session_eligible(runtime: &RuntimeHandle, session: &SessionId) -> Resul
 mod tests {
     use desktop_runtime::Profile;
     use futures::executor::block_on;
-    use gpui::AppContext as _;
 
     use super::*;
 

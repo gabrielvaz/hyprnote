@@ -67,6 +67,53 @@ pub async fn load_summary(
     .ok_or(ServiceError::Conflict)
 }
 
+/// Unlocked fork, for the chat's "What did I miss?": when the note's transcript started
+/// (wall-clock ms) and where its latest speech ends (ms from that start), counting the live
+/// stream while recording. `None` when nothing has been transcribed yet.
+pub async fn speech_span(
+    runtime: &RuntimeHandle,
+    session: SessionId,
+    live: Option<Arc<[Arc<anlg_listener_core::LiveTranscriptSegment>]>>,
+) -> Result<Option<(i64, i64)>> {
+    let transcripts = TranscriptStore(runtime.clone())
+        .load(session, CancellationToken::new())?
+        .receive()
+        .await?;
+    let Some(started_at) = transcripts
+        .transcripts
+        .iter()
+        .filter_map(|t| u64::try_from(t.started_at).ok())
+        .min()
+    else {
+        return Ok(None);
+    };
+    let stored = transcripts
+        .segments
+        .iter()
+        .filter(|segment| !segment.text.trim().is_empty() || !segment.words.is_empty())
+        .map(|segment| segment.end_ms);
+    let live = live
+        .iter()
+        .flat_map(|live| live.iter())
+        .filter(|segment| !segment.text.trim().is_empty() || !segment.words.is_empty())
+        .map(|segment| segment.end_ms);
+    Ok(stored
+        .chain(live)
+        .max()
+        .map(|latest| (i64::try_from(started_at).unwrap_or(i64::MAX), latest)))
+}
+
+/// Unlocked fork: how many finished minutes of this note's recording still wait for
+/// transcription (its recovery chunks). The minute being recorded isn't one of them.
+pub async fn pending_audio_chunks(runtime: &RuntimeHandle, session: SessionId) -> Result<usize> {
+    let vault = runtime
+        .submit(|services| async move { Ok(services.vault.clone()) })?
+        .receive()
+        .await?;
+    let directory = super::retention::session_directory(&vault, &session)?;
+    Ok(super::recovery::Recovery::chunks(directory).await?.len())
+}
+
 enum SummaryRequest {
     Preview,
     Prepare {
@@ -122,14 +169,18 @@ async fn load_context(
             Transcript {
                 started_at,
                 ended_at: None,
-                segments: crate::editor::transcript::live_lines(&stored, &live)
-                    .into_iter()
-                    .map(|(speaker, start_ms, text)| Segment {
-                        speaker,
-                        text,
-                        start_ms: Some(start_ms),
-                    })
-                    .collect(),
+                segments: crate::editor::transcript::live_lines(
+                    &stored,
+                    &live,
+                    &transcripts.self_label,
+                )
+                .into_iter()
+                .map(|(speaker, start_ms, text)| Segment {
+                    speaker,
+                    text,
+                    start_ms: Some(start_ms),
+                })
+                .collect(),
                 now_ms: started_at.and_then(|started| {
                     let now = u64::try_from(chrono::Utc::now().timestamp_millis()).ok()?;
                     i64::try_from(now.checked_sub(started)?).ok()

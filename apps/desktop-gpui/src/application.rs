@@ -9,6 +9,7 @@ pub mod lock;
 mod meeting_schedule;
 mod note_windows;
 mod notifications;
+mod provisional_title;
 mod release_notes;
 mod shared_notes;
 mod startup;
@@ -104,6 +105,8 @@ pub struct ApplicationView {
     toasts: Entity<toasts::Toasts>,
     meeting_open: bool,
     capture_session: Option<SessionId>,
+    /// Unlocked fork: when this app first saw the current capture, for the short-recording check.
+    capture_started: Option<std::time::Instant>,
     closing: bool,
     drained: bool,
     subscriptions: Vec<Subscription>,
@@ -545,6 +548,7 @@ impl ApplicationView {
             lifecycle: lifecycle::Lifecycle::new(tray_settings),
             toasts,
             capture_session: None,
+            capture_started: None,
             meeting_open: false,
             closing: false,
             drained: false,
@@ -770,6 +774,7 @@ impl ApplicationView {
                         "recording_started",
                         &[("provider", serde_json::json!(update.provider.as_ref()))],
                     );
+                    self.capture_started = Some(std::time::Instant::now());
                 }
                 self.capture_session = update.session
             }
@@ -778,23 +783,32 @@ impl ApplicationView {
                     crate::telemetry::track("recording_completed", &[]);
                     lock::capture_ended(&session, cx);
                     crate::meeting::automation::capture_completed(cx);
+                    // Unlocked fork: a very short recording asks "Keep this short recording?"
+                    // once its final transcript is in; the summary and the "After the meeting
+                    // ends" automations wait for that check (see `workspace::short_recording`).
+                    let elapsed = self.capture_started.take().map(|started| started.elapsed());
+                    self.workspace.update(cx, |workspace, _| {
+                        workspace.capture_recorded(session.clone(), elapsed)
+                    });
                     // Unlocked fork: the automatic summary (then AI title, then summary-ready
                     // automations) once the final transcript is in; the setting is checked
                     // when a note view claims it.
-                    let summary = session.clone();
-                    crate::meeting::upload::Uploads::global(cx)
-                        .update(cx, |uploads, cx| uploads.capture_finished(summary, cx));
-                    self.workspace.update(cx, |workspace, cx| {
-                        workspace.run_automations(
-                            crate::workspace::automation_runner::Trigger::MeetingCompleted,
-                            session,
-                            cx,
-                        )
+                    // A live-preview capture (Apple Speech streaming a language Soniqo's
+                    // realtime model can't) gets its Soniqo batch pass first, which replaces
+                    // the live words; the summary follows that pass.
+                    let runtime = self.runtime.clone();
+                    crate::meeting::upload::Uploads::global(cx).update(cx, |uploads, cx| {
+                        if update.final_pass {
+                            uploads.capture_final_pass(&runtime, session, cx)
+                        } else {
+                            uploads.capture_finished(session, cx)
+                        }
                     });
                 }
             }
             Phase::Failed => {
                 if let Some(session) = self.capture_session.take() {
+                    self.capture_started = None;
                     crate::telemetry::track("recording_failed", &[]);
                     lock::capture_ended(&session, cx);
                 }
@@ -1338,6 +1352,13 @@ impl ApplicationView {
             } => self.open_editor(session_id.clone(), document.clone(), window, cx),
             WorkspaceEvent::Meeting(intent) => self.open_meeting(intent.clone(), window, cx),
             WorkspaceEvent::Product(route) => self.open_product(route.clone(), window, cx),
+            WorkspaceEvent::SessionRenamed(id) => {
+                if let Some(window) = self.note_windows.get(id) {
+                    let _ = window.update(cx, |view, _, cx| {
+                        crate::workspace::refresh_note_title(&view.note(), id, cx)
+                    });
+                }
+            }
         }
     }
 
@@ -1505,9 +1526,10 @@ impl ApplicationView {
             && (!self.main_window_active
                 || (active_session.is_some()
                     && active_session == self.floating_pinned_session.as_ref()));
-        if let Err(error) = self
-            .meeting_host
-            .sync_floating(enabled, self.services.as_ref(), cx)
+        let deps = self.companion_deps(cx);
+        if let Err(error) =
+            self.meeting_host
+                .sync_floating(enabled, self.services.as_ref(), Some(deps), cx)
         {
             self.status(&error.to_string(), cx);
         }

@@ -19,8 +19,8 @@ use anlg_audio::AudioProvider;
 use desktop_runtime::{CancellationToken, Result, RuntimeHandle, ServiceError};
 use futures::{StreamExt, channel::mpsc::UnboundedReceiver, future::BoxFuture};
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, Global, SharedString, Subscription, Task,
-    WindowHandle,
+    AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, EventEmitter, Global,
+    Keystroke, SharedString, Subscription, Task, WeakFocusHandle, WindowHandle,
 };
 
 use crate::{meeting::config::ProviderServices, meeting::live::LiveState, product::settings};
@@ -106,15 +106,30 @@ struct Armed {
 }
 
 struct Started {
-    target: String,
+    /// The other app's field, from the platform capture; `None` for an Anarlog field.
+    target: Option<String>,
     request: Arc<transcribe::Request>,
     preview: bool,
+}
+
+/// Unlocked fork: one of Anarlog's own fields (note editor, chat, settings inputs). GPUI views
+/// expose no Accessibility text fields and the platform capture skips Anarlog itself, so
+/// the text goes through the focused element's input handler, like typed text.
+#[derive(Clone)]
+struct InAppTarget {
+    window: AnyWindowHandle,
+    focus: WeakFocusHandle,
 }
 
 struct Run {
     owner: String,
     cancellation: CancellationToken,
     live_preview: bool,
+    /// Which provider settings the preview tried, for remembering that it is unavailable.
+    preview_key: String,
+    /// The user expanded or collapsed the panel; availability no longer moves it.
+    toggled: bool,
+    in_app: Option<InAppTarget>,
     started: Option<Started>,
     _updates: Task<()>,
 }
@@ -131,6 +146,9 @@ pub struct Dictation {
     panel: Option<Panel>,
     window: Option<(WindowHandle<DictationBar>, Subscription)>,
     timer: Option<Task<()>>,
+    /// The preview settings that had no live preview this app session, so later dictations
+    /// open as the compact pill instead of expanding and then collapsing.
+    preview_unavailable: Option<String>,
     _subscriptions: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
@@ -226,6 +244,7 @@ impl Dictation {
             panel: None,
             window: None,
             timer: None,
+            preview_unavailable: None,
             _subscriptions: subscriptions,
             _tasks: tasks,
         }
@@ -416,6 +435,17 @@ impl Dictation {
         let cancellation = CancellationToken::new();
         let live_preview = self.flag("dictation_live_preview");
         let microphone = self.text("microphone_device");
+        let unconfigured = self.text("current_stt_provider").is_empty()
+            || self.text("current_stt_model").is_empty();
+        let preview_key = format!(
+            "{}\n{}\n{}",
+            self.text("current_stt_provider"),
+            self.text("current_stt_model"),
+            self.flag("live_preview_apple_speech")
+        );
+        let preview_unavailable = live_preview
+            && (unconfigured || self.preview_unavailable.as_deref() == Some(preview_key.as_str()));
+        let in_app = in_app_target(cx);
         let (sender, mut updates) = futures::channel::mpsc::unbounded();
         let updates_task = {
             let owner = owner.clone();
@@ -434,6 +464,9 @@ impl Dictation {
             owner: owner.clone(),
             cancellation: cancellation.clone(),
             live_preview,
+            preview_key,
+            toggled: false,
+            in_app: in_app.clone(),
             started: None,
             _updates: updates_task,
         });
@@ -446,16 +479,15 @@ impl Dictation {
                 microphone.clone()
             },
             preview_enabled: live_preview,
-            preview_unavailable: live_preview
-                && (self.text("current_stt_provider").is_empty()
-                    || self.text("current_stt_model").is_empty()),
-            expanded: live_preview,
+            preview_unavailable,
+            expanded: live_preview && !preview_unavailable,
             ..Panel::default()
         });
         self.update_status(cx, |status| status.error = None);
         let meeting = LiveState::global(cx).is_some_and(|live| live.read(cx).current().is_some());
         let providers = cx.try_global::<ProviderServices>().cloned();
         let services = self.services.clone();
+        let in_app_field = in_app.is_some();
         let work = {
             let owner = owner.clone();
             let services = services.clone();
@@ -466,10 +498,17 @@ impl Dictation {
                         "Dictation is unavailable while Anarlog is recording a meeting.",
                     ));
                 }
-                let insertion = services.insertion.clone();
-                let target = tokio::task::spawn_blocking(move || insertion.capture())
-                    .await
-                    .map_err(|error| failed(error.to_string()))??;
+                let target = match in_app_field {
+                    true => None,
+                    false => {
+                        let insertion = services.insertion.clone();
+                        Some(
+                            tokio::task::spawn_blocking(move || insertion.capture())
+                                .await
+                                .map_err(|error| failed(error.to_string()))??,
+                        )
+                    }
+                };
                 let providers = providers
                     .ok_or_else(|| failed("Speech-to-text is still starting. Try again."))?;
                 let request = Arc::new(transcribe::Request {
@@ -532,12 +571,16 @@ impl Dictation {
         }
         match result {
             Ok(started) => {
-                if let Some(panel) = &mut self.panel {
-                    panel.preview_unavailable =
-                        panel.preview_unavailable || (panel.preview_enabled && !started.preview);
-                }
+                let preview = started.preview;
                 if let Some(run) = &mut self.run {
                     run.started = Some(started);
+                }
+                if self
+                    .panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.preview_enabled)
+                {
+                    self.preview_known(preview);
                 }
                 let effect = self.controller.started(true);
                 if self.controller.phase() == Phase::Recording {
@@ -581,11 +624,72 @@ impl Dictation {
                 panel.partial = partial;
             }
             Update::PreviewUnavailable => {
-                panel.preview_unavailable = true;
                 panel.partial.clear();
+                self.preview_known(false);
             }
         }
         self.present(cx);
+    }
+
+    /// Records whether this dictation has a live preview. Without one the panel stays the
+    /// compact pill, as with the preview off, and later dictations remember it; when it turns
+    /// out available again (Apple Speech assets finished downloading) the panel expands.
+    fn preview_known(&mut self, available: bool) {
+        let Some(run) = &self.run else {
+            return;
+        };
+        let Some(panel) = &mut self.panel else {
+            return;
+        };
+        panel.preview_unavailable = !available;
+        if available {
+            if self.preview_unavailable.as_ref() == Some(&run.preview_key) {
+                self.preview_unavailable = None;
+            }
+            if !run.toggled {
+                panel.expanded = true;
+            }
+        } else {
+            self.preview_unavailable = Some(run.preview_key.clone());
+            if !run.toggled && panel.text.is_empty() && panel.partial.is_empty() {
+                panel.expanded = false;
+            }
+        }
+    }
+
+    /// Types the transcript into the Anarlog field that was focused when dictation started.
+    /// If focus moved elsewhere, the text is copied instead so it is not lost.
+    fn insert_in_app(
+        &self,
+        target: &InAppTarget,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        insertion::validate(text)?;
+        let inserted = target
+            .window
+            .update(cx, |_, window, cx| {
+                target
+                    .focus
+                    .upgrade()
+                    .is_some_and(|focus| focus.is_focused(window))
+                    && window.dispatch_keystroke(
+                        Keystroke {
+                            modifiers: Default::default(),
+                            key: String::new(),
+                            key_char: Some(text.to_owned()),
+                        },
+                        cx,
+                    )
+            })
+            .unwrap_or(false);
+        if inserted {
+            return Ok(());
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        Err(failed(
+            "The field you were dictating into is no longer focused. Your text was copied to the clipboard.",
+        ))
     }
 
     /// Releases a recording that opened after its dictation was abandoned.
@@ -701,15 +805,30 @@ impl Dictation {
                         // Escape can land after the text is ready; only the live run inserts it.
                         let live = this.run.as_ref().is_some_and(|run| run.owner == run_owner)
                             && !this.controller.cancelled();
-                        (this.armed.is_some() && live).then(|| {
-                            let insertion = this.services.insertion.clone();
-                            this.services
-                                .runtime
-                                .spawn_blocking(move || insertion.insert(&target, &text))
+                        if !(this.armed.is_some() && live) {
+                            return None;
+                        }
+                        let in_app = this.run.as_ref().and_then(|run| run.in_app.clone());
+                        Some(match (in_app, target) {
+                            (Some(field), _) => Err(this.insert_in_app(&field, &text, cx)),
+                            (None, Some(target)) => {
+                                let insertion = this.services.insertion.clone();
+                                Ok(this
+                                    .services
+                                    .runtime
+                                    .spawn_blocking(move || insertion.insert(&target, &text)))
+                            }
+                            (None, None) => Err(Err(failed(
+                                "No text field is focused. Click into the field you want to dictate into, then try again.",
+                            ))),
                         })
                     });
                     match insert {
-                        Ok(Some(task)) => {
+                        Ok(Some(Err(outcome))) => (
+                            outcome,
+                            Some((source, stop_to_text_ms, transcript_ms, 0)),
+                        ),
+                        Ok(Some(Ok(task))) => {
                             let insert_start = std::time::Instant::now();
                             let outcome = task
                                 .await
@@ -777,7 +896,8 @@ impl Dictation {
                 let opened = cx.open_window(options, |window, cx| {
                     crate::platform::windows::configure_floating_panel(window);
                     window::keep_focus_elsewhere(window);
-                    cx.new(|_| DictationBar::new(panel))
+                    let native = crate::platform::windows::frame_window(window);
+                    cx.new(|_| DictationBar::new(panel).with_native(native))
                 });
                 let bar = opened
                     .ok()
@@ -788,6 +908,9 @@ impl Dictation {
                             BarEvent::Cancel => this.cancel(cx),
                             BarEvent::Finish => this.finish_now(cx),
                             BarEvent::ToggleExpanded => {
+                                if let Some(run) = &mut this.run {
+                                    run.toggled = true;
+                                }
                                 if let Some(panel) = &mut this.panel {
                                     panel.expanded = !panel.expanded;
                                     this.present(cx);
@@ -960,6 +1083,25 @@ impl Drop for ChatRecording {
             releasing.send_modify(|count| *count -= 1);
         });
     }
+}
+
+/// The focused element of Anarlog's active window, when Anarlog is the frontmost app (the
+/// dictation panel never becomes key, so it is not the one focused).
+fn in_app_target(cx: &mut App) -> Option<InAppTarget> {
+    let window = cx.active_window()?;
+    window
+        .update(cx, |_, window, cx| {
+            window
+                .is_window_active()
+                .then(|| window.focused(cx))
+                .flatten()
+        })
+        .ok()
+        .flatten()
+        .map(|focus| InAppTarget {
+            window,
+            focus: focus.downgrade(),
+        })
 }
 
 #[cfg(target_os = "macos")]

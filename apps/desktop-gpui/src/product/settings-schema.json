@@ -103,6 +103,14 @@
     ],
     "default": true
   },
+  "user_display_name": {
+    "type": "string",
+    "path": [
+      "general",
+      "user_display_name"
+    ],
+    "default": ""
+  },
   "primary_recording_device": {
     "type": "string",
     "path": [
@@ -460,6 +468,14 @@
       "auto_summarize_meetings"
     ],
     "default": true
+  },
+  "live_preview_apple_speech": {
+    "type": "boolean",
+    "path": [
+      "ai",
+      "live_preview_apple_speech"
+    ],
+    "default": false
   },
   "auto_title_meetings": {
     "type": "boolean",

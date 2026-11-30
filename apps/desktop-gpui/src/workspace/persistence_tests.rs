@@ -564,13 +564,21 @@ fn automation_provider_adapters_follow_openapi_and_durable_errors_never_claim_su
         )
         .await;
         let connections = json!({"connections":[{"integration_id":"notion","connection_id":"notion-connection","status":"connected"},{"integration_id":"linear","connection_id":"linear-connection","status":"connected"}]});
-        let (address, worker) = provider_fixture(vec![
-            ("/messenger/slack/messages", 200, json!({"ok":true})),
-            ("/nango/connections", 200, connections.clone()),
-            ("/notion/append-update", 200, json!({})),
+        // Unlocked fork: Notion steps go straight to Notion with the user's own token (from the
+        // keychain), not through the hosted adapter, so only the hosted steps are exercised here.
+        let unlocked = crate::product::account::UNLOCKED;
+        let mut responses = vec![("/messenger/slack/messages", 200, json!({"ok":true}))];
+        if !unlocked {
+            responses.extend([
+                ("/nango/connections", 200, connections.clone()),
+                ("/notion/append-update", 200, json!({})),
+            ]);
+        }
+        responses.extend([
             ("/nango/connections", 200, connections),
             ("/ticket/linear/create-issue", 200, json!({"id":"issue"})),
         ]);
+        let (address, worker) = provider_fixture(responses);
         let target = |kind, id: &str, name: &str| Step::Target {
             id: id.into(),
             kind,
@@ -581,11 +589,15 @@ fn automation_provider_adapters_follow_openapi_and_durable_errors_never_claim_su
         };
         let mut workflow = Workflow::empty(None, None, "Provider contract");
         workflow.enabled = true;
-        workflow.steps = vec![
-            target(StepType::Slack, "channel", "Channel"),
-            target(StepType::Notion, "page", "Page"),
-            target(StepType::Linear, "team", "Team"),
-        ];
+        workflow.steps = vec![target(StepType::Slack, "channel", "Channel")];
+        if !unlocked {
+            workflow
+                .steps
+                .push(target(StepType::Notion, "page", "Page"));
+        }
+        workflow
+            .steps
+            .push(target(StepType::Linear, "team", "Team"));
         let id = workflow.id.clone();
         automations::save(&runtime, workflow)
             .unwrap()
@@ -606,8 +618,12 @@ fn automation_provider_adapters_follow_openapi_and_durable_errors_never_claim_su
         let bodies = worker.join().unwrap();
         assert_eq!(bodies[0]["channel"], "channel");
         assert!(bodies[0]["text"].as_str().unwrap().contains("Summary text"));
-        assert_eq!(bodies[2]["connection_id"], "notion-connection");
-        assert_eq!(bodies[4]["title"], "Follow up");
+        if unlocked {
+            assert_eq!(bodies[2]["title"], "Follow up");
+        } else {
+            assert_eq!(bodies[2]["connection_id"], "notion-connection");
+            assert_eq!(bodies[4]["title"], "Follow up");
+        }
         let stored = execute(
             &runtime,
             "SELECT value_json FROM app_settings WHERE id='automation_workflows'",

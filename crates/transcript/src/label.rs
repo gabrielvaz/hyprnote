@@ -29,18 +29,30 @@ impl SpeakerLabeler {
         self
     }
 
+    /// Unknown speakers are numbered from `first` (at least 1).
+    pub fn with_first_unknown_speaker_number(mut self, first: usize) -> Self {
+        self.next_index = first.max(1);
+        self
+    }
+
     pub fn from_segments(
         segments: &[Segment],
         ctx: Option<&SpeakerLabelContext>,
         max_unknown_speaker_number: Option<usize>,
     ) -> Self {
-        let mut labeler = Self::new().with_max_unknown_speaker_number(max_unknown_speaker_number);
+        Self::new()
+            .with_max_unknown_speaker_number(max_unknown_speaker_number)
+            .seeded(segments, ctx)
+    }
+
+    /// Numbers the unknown speakers in `segments` in order of appearance.
+    pub fn seeded(mut self, segments: &[Segment], ctx: Option<&SpeakerLabelContext>) -> Self {
         for segment in segments {
             if !segment.key.is_known_speaker(ctx) {
-                labeler.unknown_speaker_number(&segment.key);
+                self.unknown_speaker_number(&segment.key);
             }
         }
-        labeler
+        self
     }
 
     pub fn label_for(&mut self, key: &SegmentKey, ctx: Option<&SpeakerLabelContext>) -> String {
@@ -94,8 +106,13 @@ pub fn render_speaker_label(
         if key.channel == ChannelProfile::DirectMic
             && let Some(self_human_id) = ctx.self_human_id.as_ref()
         {
-            if let Some(name) = ctx.human_name_by_id.get(self_human_id) {
-                return name.clone();
+            if let Some(name) = ctx
+                .human_name_by_id
+                .get(self_human_id)
+                .map(|name| name.trim())
+                .filter(|name| !name.is_empty())
+            {
+                return name.to_owned();
             }
             return "You".to_string();
         }
