@@ -799,72 +799,66 @@ impl ChatView {
                         ),
                 )
         });
-        let panel = div()
-            .id("chat-history-menu")
-            .a11y_group(gpui::Role::Menu, "Recent chats")
-            .occlude()
-            .w(px(288.))
-            .rounded(px(12.))
-            .overflow_hidden()
-            .border_1()
-            .border_color(colors.border.opacity(0.7))
-            .bg(colors.app_floating_panel)
-            // Unlocked fork: the soft single shadow of the "Ask anything" card.
-            .shadow(vec![shadow(
-                4.,
-                16.,
-                if dark(window) { 0.32 } else { 0.08 },
-            )])
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.history_open = false;
-                cx.notify();
-            }))
-            .on_click(|_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .p(px(6.))
-                    .text_color(colors.popover_foreground)
-                    .child(
+        // Unlocked fork: the shared popover surface (12px corners, one border, one soft shadow).
+        let panel = crate::ui::popover::surface(
+            div()
+                .id("chat-history-menu")
+                .a11y_group(gpui::Role::Menu, "Recent chats")
+                .occlude()
+                .w(px(288.)),
+            &colors,
+            dark(window),
+        )
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.history_open = false;
+            cx.notify();
+        }))
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .p(px(6.))
+                .text_color(colors.popover_foreground)
+                .child(
+                    div()
+                        .px_2()
+                        .py(px(6.))
+                        .text_size(px(10.))
+                        .line_height(px(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(colors.muted_foreground)
+                        .child("RECENT CHATS"),
+                )
+                .when(self.groups.is_empty(), |view| {
+                    view.child(
                         div()
-                            .px_2()
-                            .py(px(6.))
-                            .text_size(px(10.))
-                            .line_height(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(colors.muted_foreground)
-                            .child("RECENT CHATS"),
-                    )
-                    .when(self.groups.is_empty(), |view| {
-                        view.child(
-                            div()
-                                .px_3()
-                                .py_6()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .child(
-                                    icon(
-                                        "chat/MessageCircleIcon.svg",
-                                        24.,
-                                        colors.muted_foreground.opacity(0.7),
-                                    )
-                                    .mb(px(6.)),
+                            .px_3()
+                            .py_6()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .child(
+                                icon(
+                                    "chat/MessageCircleIcon.svg",
+                                    24.,
+                                    colors.muted_foreground.opacity(0.7),
                                 )
-                                .child(
-                                    div()
-                                        .id("chat-history-empty")
-                                        .a11y_text("No recent chats")
-                                        .text_xs()
-                                        .line_height(px(16.))
-                                        .text_color(colors.muted_foreground)
-                                        .child("No recent chats"),
-                                ),
-                        )
-                    })
-                    .when(!self.groups.is_empty(), |view| {
-                        view.child(div().flex().flex_col().gap(px(2.)).children(items))
-                    }),
-            );
+                                .mb(px(6.)),
+                            )
+                            .child(
+                                div()
+                                    .id("chat-history-empty")
+                                    .a11y_text("No recent chats")
+                                    .text_xs()
+                                    .line_height(px(16.))
+                                    .text_color(colors.muted_foreground)
+                                    .child("No recent chats"),
+                            ),
+                    )
+                })
+                .when(!self.groups.is_empty(), |view| {
+                    view.child(div().flex().flex_col().gap(px(2.)).children(items))
+                }),
+        );
         let placement = if right {
             div().absolute().left_0().top_full().mt_1()
         } else {
@@ -938,7 +932,11 @@ impl ChatView {
         let user = message.user;
         let group = SharedString::from(format!("chat-message-{}", message.id));
         let copied = self.copied.as_deref() == Some(message.id.as_str());
+        let added = self.added_to_memo.as_deref() == Some(message.id.as_str());
+        let memo = !user && self.memo_available();
         let (id, text) = (message.id.clone(), message.text());
+        let (memo_id, memo_text) = (id.clone(), text.clone());
+        let press_id = id.clone();
         let body = self.visible_parts(entry, style, colors, window, cx);
         div()
             .id(SharedString::from(format!("chat-message-{}", message.id)))
@@ -1006,6 +1004,47 @@ impl ChatView {
                                             icon("chat/CopyIcon.svg", 14., colors.muted_foreground)
                                         }),
                                 )
+                                .when(memo, |view| {
+                                    view.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "chat-add-to-memo-{}",
+                                                message.id
+                                            )))
+                                            .a11y_button("Add to Memos")
+                                            .tooltip(|_, cx| {
+                                                cx.new(|_| TextTip("Add to Memos")).into()
+                                            })
+                                            .p_1()
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, _, _, _| {
+                                                    this.press_add_to_memo(&press_id)
+                                                }),
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.add_to_memo(
+                                                    memo_id.clone(),
+                                                    memo_text.clone(),
+                                                    cx,
+                                                )
+                                            }))
+                                            .child(if added {
+                                                icon(
+                                                    "chat/CheckIcon.svg",
+                                                    14.,
+                                                    rgb(0x22c55e).into(),
+                                                )
+                                            } else {
+                                                icon(
+                                                    "chat/NoteAddIcon.svg",
+                                                    14.,
+                                                    colors.muted_foreground,
+                                                )
+                                            }),
+                                    )
+                                })
                                 .when(last_assistant, |view| {
                                     view.child(
                                         div()
@@ -2090,5 +2129,25 @@ impl Render for ChatView {
             })
             .children(self.fullscreen_table(window, cx))
             .children(self.toast_card(window, cx))
+    }
+}
+
+/// Unlocked fork: a small label shown on hover, for icon-only buttons.
+struct TextTip(&'static str);
+
+impl Render for TextTip {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let colors = theme(window);
+        div()
+            .px_2()
+            .py_1()
+            .text_xs()
+            .line_height(px(16.))
+            .border_1()
+            .border_color(colors.border.opacity(0.7))
+            .bg(colors.popover)
+            .text_color(colors.popover_foreground)
+            .shadow_md()
+            .child(self.0)
     }
 }

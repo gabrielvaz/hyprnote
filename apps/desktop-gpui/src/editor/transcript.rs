@@ -36,7 +36,7 @@ use crate::{
         live::{CaptureMode, LiveMeeting, LiveState, SessionMode},
         model::Transcript,
         playback::{Command, State},
-        store::{SELF_SPEAKER_ID, TranscriptStore, USER_NAME_SQL, self_speaker},
+        store::{SELF_SQL, SelfSpeaker, TranscriptStore, self_speaker},
         upload::{Job, Phase, Uploads},
         widgets::{dancing_sticks, spinner},
     },
@@ -55,8 +55,8 @@ pub struct TranscriptView {
     segments: Vec<RenderedTranscriptSegment>,
     /// Each stored word's transcript, for edits and speaker assignment.
     word_transcripts: HashMap<String, Arc<str>>,
-    /// Unlocked fork: the label the user's microphone gets in calls.
-    self_label: String,
+    /// Unlocked fork: who the user's microphone is in calls.
+    me: SelfSpeaker,
     loaded: bool,
     audio: Option<PathBuf>,
     error: Option<String>,
@@ -154,10 +154,10 @@ impl TranscriptView {
                 if this
                     .update(cx, |this, cx| {
                         match rendered {
-                            Ok((segments, words, self_label)) => {
+                            Ok((segments, words, me)) => {
                                 this.segments = segments;
                                 this.word_transcripts = words;
-                                this.self_label = self_label;
+                                this.me = me;
                                 this.hovered = None;
                             }
                             Err(error) => this.error = Some(error),
@@ -194,7 +194,7 @@ impl TranscriptView {
             session,
             segments: Vec::new(),
             word_transcripts: HashMap::new(),
-            self_label: "You".into(),
+            me: SelfSpeaker::default(),
             loaded: false,
             audio: None,
             error: None,
@@ -260,6 +260,18 @@ impl TranscriptView {
             }))
         });
         cx.notify();
+    }
+
+    /// Whether any segment has words, the "Copy transcript" item's enabled state.
+    pub fn has_words(&self) -> bool {
+        self.segments
+            .iter()
+            .any(|segment| !segment.words.is_empty())
+    }
+
+    /// The whole transcript in the "Copy transcript" format (`Speaker: text` per segment).
+    pub fn copy_text(&self) -> String {
+        transcript_text(&self.segments)
     }
 
     pub fn edit_mode(&self) -> bool {
@@ -504,7 +516,7 @@ fn screen(job: Option<&Job>, live: Option<&LiveMeeting>, has_words: bool, audio:
 type Rendered = (
     Vec<RenderedTranscriptSegment>,
     HashMap<String, Arc<str>>,
-    String,
+    SelfSpeaker,
 );
 
 fn segments(rows: &[Value]) -> Result<Rendered, String> {
@@ -515,6 +527,7 @@ fn segments(rows: &[Value]) -> Result<Rendered, String> {
     let mut word_transcripts = HashMap::new();
     let mut humans = Vec::new();
     let user_name = rows.first().and_then(|row| row["user_name"].as_str());
+    let self_id = rows.first().and_then(|row| row["self_id"].as_str());
     for row in rows {
         let id: Arc<str> = row["id"].as_str().unwrap_or_default().into();
         for human in parse(row, "humans")? {
@@ -552,16 +565,16 @@ fn segments(rows: &[Value]) -> Result<Rendered, String> {
                 .map_err(|error| error.to_string())?,
         );
     }
-    let self_label = self_speaker(user_name, &mut humans);
+    let me = self_speaker(self_id, user_name, &mut humans);
     let segments = render_transcript_segments(RenderTranscriptRequest {
         speaker_context: None,
         preview: None,
         transcripts,
         participant_human_ids: Vec::new(),
-        self_human_id: Some(SELF_SPEAKER_ID.into()),
+        self_human_id: Some(me.id.clone()),
         humans,
     });
-    Ok((segments, word_transcripts, self_label))
+    Ok((segments, word_transcripts, me))
 }
 
 /// The word around `byte`: the run of non-whitespace it sits in or ends.
@@ -599,14 +612,15 @@ struct Row {
 /// the live stream still carries come from the live side, and consecutive segments from one
 /// speaker join.
 ///
-/// Unlocked fork: as in the stored renderer, a call (microphone plus system audio) labels
-/// the microphone's unassigned speech `self_label` and numbers remote voices from two, so
-/// the live stream agrees with the saved transcript.
+/// Unlocked fork: as in the stored renderer, a call (microphone plus system audio)
+/// attributes the microphone's unassigned speech to the user (`me`) and numbers remote voices
+/// from two, so the live stream agrees with the saved transcript.
 fn merge(
     stored: &[RenderedTranscriptSegment],
     live: &[Arc<LiveTranscriptSegment>],
-    self_label: &str,
+    me: &SelfSpeaker,
 ) -> Vec<Row> {
+    let self_label = me.label.as_str();
     let live_ids: HashSet<&str> = live.iter().map(|segment| segment.id.as_str()).collect();
     let live_words: HashSet<&str> = live
         .iter()
@@ -618,7 +632,17 @@ fn merge(
     };
     let call = has_channel(ChannelProfile::DirectMic) && has_channel(ChannelProfile::RemoteParty);
     let is_self = |key: &SegmentKey| {
-        call && key.channel == ChannelProfile::DirectMic && key.speaker_human_id.is_none()
+        call && key.channel == ChannelProfile::DirectMic
+            && key.speaker_human_id.as_deref().is_none_or(|id| id == me.id)
+    };
+    // The live stream carries no assignment: its microphone speech in a call is the user's,
+    // keyed like the stored segments the renderer attributed to them.
+    let live_key = |key: &SegmentKey| {
+        let mut key = key.clone();
+        if is_self(&key) {
+            key.speaker_human_id = Some(me.id.clone());
+        }
+        key
     };
     let mut labeler =
         SpeakerLabeler::new().with_first_unknown_speaker_number(if call { 2 } else { 1 });
@@ -653,9 +677,10 @@ fn merge(
         });
     }
     for segment in live {
+        let key = live_key(&segment.key);
         let label = rows
             .iter()
-            .find(|row| row.key == segment.key)
+            .find(|row| row.key == key)
             .map(|row| row.label.clone())
             .unwrap_or_else(|| {
                 if is_self(&segment.key) {
@@ -666,7 +691,7 @@ fn merge(
             });
         rows.push(Row {
             id: segment.id.clone(),
-            key: segment.key.clone(),
+            key,
             label,
             start_ms: segment.start_ms,
             words: segment.words.clone(),
@@ -698,7 +723,8 @@ pub(crate) fn stored_query() -> String {
         "SELECT t.id, t.started_at_ms, t.words_json, t.speaker_hints_json,
                (SELECT json_group_array(json_object('id', h.id, 'name', h.name)) FROM humans h
                 WHERE h.deleted_at IS NULL AND instr(t.speaker_hints_json, h.id) > 0) AS humans,
-               ({USER_NAME_SQL}) AS user_name
+               (SELECT name FROM ({SELF_SQL})) AS user_name,
+               (SELECT id FROM ({SELF_SQL})) AS self_id
              FROM transcripts t
              WHERE t.session_id = ? AND t.deleted_at IS NULL ORDER BY t.started_at_ms, t.id"
     )
@@ -717,8 +743,8 @@ pub(crate) struct StoredLine {
 
 /// The rows of `stored_query` as the Transcript tab labels and joins them.
 pub(crate) fn stored_lines(rows: &[Value]) -> Result<Vec<StoredLine>, String> {
-    let (stored, _, self_label) = segments(rows)?;
-    Ok(merge(&stored, &[], &self_label)
+    let (stored, _, me) = segments(rows)?;
+    Ok(merge(&stored, &[], &me)
         .into_iter()
         .filter_map(|row| {
             let text = if row.words.is_empty() {
@@ -735,7 +761,8 @@ pub(crate) fn stored_lines(rows: &[Value]) -> Result<Vec<StoredLine>, String> {
             let end_ms = row.words.last().map_or(row.start_ms, |word| word.end_ms);
             (!text.is_empty()).then(|| StoredLine {
                 is_self: row.key.channel == ChannelProfile::DirectMic
-                    && row.label.as_ref() == self_label,
+                    && (row.key.speaker_human_id.as_deref() == Some(me.id.as_str())
+                        || row.label.as_ref() == me.label),
                 id: row.id,
                 label: row.label.to_string(),
                 start_ms: row.start_ms,
@@ -752,9 +779,9 @@ pub(crate) fn stored_lines(rows: &[Value]) -> Result<Vec<StoredLine>, String> {
 pub(crate) fn live_lines(
     stored: &[RenderedTranscriptSegment],
     live: &[Arc<LiveTranscriptSegment>],
-    self_label: &str,
+    me: &SelfSpeaker,
 ) -> Vec<(String, i64, String)> {
-    merge(stored, live, self_label)
+    merge(stored, live, me)
         .into_iter()
         .filter_map(|row| {
             let text = if row.words.is_empty() {
@@ -1221,7 +1248,7 @@ impl TranscriptView {
         merge(
             &self.segments,
             live.as_ref().map(|live| &live.segments[..]).unwrap_or(&[]),
-            &self.self_label,
+            &self.me,
         )
     }
 
@@ -1509,7 +1536,7 @@ impl TranscriptView {
         let rows = merge(
             &self.segments,
             live.as_ref().map(|live| &live.segments[..]).unwrap_or(&[]),
-            &self.self_label,
+            &self.me,
         );
         let words: Vec<(usize, usize, &str)> = rows
             .iter()
@@ -1770,7 +1797,7 @@ impl Render for TranscriptView {
                 let rows = merge(
                     &self.segments,
                     live.as_ref().map(|live| &live.segments[..]).unwrap_or(&[]),
-                    &self.self_label,
+                    &self.me,
                 );
                 self.order = rows.iter().map(|row| row.id.clone()).collect();
                 // Shipping edits and seeks only once the meeting is over.
@@ -2644,15 +2671,18 @@ mod tests {
                 .map(|row| row.label.to_string())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(
-            labels(merge(&[], &segments, "Alex")),
-            ["Speaker 2", "Alex", "Speaker 3"]
-        );
+        let me = SelfSpeaker {
+            id: "alex".into(),
+            label: "Alex".into(),
+        };
+        let rows = merge(&[], &segments, &me);
+        // The microphone's live speech is keyed to the user's contact, like stored speech.
+        assert_eq!(rows[1].key.speaker_human_id.as_deref(), Some("alex"));
+        assert_eq!(labels(rows), ["Speaker 2", "Alex", "Speaker 3"]);
         // Microphone only: an in-person meeting keeps its diarized speakers.
-        assert_eq!(
-            labels(merge(&[], &segments[1..2], "Alex")),
-            ["Speaker 1"]
-        );
+        let rows = merge(&[], &segments[1..2], &me);
+        assert_eq!(rows[0].key.speaker_human_id, None);
+        assert_eq!(labels(rows), ["Speaker 1"]);
     }
 
     #[test]
@@ -2683,7 +2713,7 @@ mod tests {
             text: String::new(),
             words: vec![word(Some("b"), " there", true), word(None, " frie", false)],
         })];
-        let rows = merge(&stored, &live, "You");
+        let rows = merge(&stored, &live, &SelfSpeaker::default());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].label.as_ref(), "Speaker 1");
         let (text, highlights, _) = row_text(&rows[0], None, None, false, gpui::black());

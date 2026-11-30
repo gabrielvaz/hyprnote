@@ -39,6 +39,30 @@
     ],
     "default": false
   },
+  "dictation_hold_shortcuts": {
+    "type": "string",
+    "path": [
+      "dictation",
+      "hold_shortcuts"
+    ],
+    "default": ""
+  },
+  "dictation_handsfree_shortcuts": {
+    "type": "string",
+    "path": [
+      "dictation",
+      "handsfree_shortcuts"
+    ],
+    "default": ""
+  },
+  "dictation_paste_last_shortcut": {
+    "type": "string",
+    "path": [
+      "dictation",
+      "paste_last_shortcut"
+    ],
+    "default": "LeftControl+LeftSuper+KeyV"
+  },
   "export_directory": {
     "type": "string",
     "path": [
@@ -151,6 +175,14 @@
       "floating_bar_opacity"
     ],
     "default": 0.78
+  },
+  "floating_bar_size": {
+    "type": "string",
+    "path": [
+      "general",
+      "floating_bar_size"
+    ],
+    "default": "default"
   },
   "live_caption_opacity": {
     "type": "number",

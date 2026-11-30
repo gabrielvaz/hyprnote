@@ -604,6 +604,15 @@ pub trait FrameWindow {
     fn frame(&self) -> Result<Frame>;
     /// The screen's usable area, without the menu bar and Dock.
     fn visible_frame(&self) -> Result<Frame>;
+    /// Every screen's usable area, in the same coordinates as `frame` (the meeting companion
+    /// moves between monitors). Defaults to the window's own screen.
+    fn screens(&self) -> Result<Vec<Frame>> {
+        self.visible_frame().map(|frame| vec![frame])
+    }
+    /// The pointer in the same coordinates as `frame`, when the platform reports it.
+    fn mouse_location(&self) -> Option<(f32, f32)> {
+        None
+    }
     fn is_maximized(&self) -> bool;
     fn set_maximized(&self, maximized: bool);
     fn set_frame_animated(&self, frame: Frame);
@@ -812,6 +821,35 @@ mod appkit {
                 let frame: CGRect = msg_send![screen, visibleFrame];
                 Ok(frame.into())
             }
+        }
+
+        fn screens(&self) -> Result<Vec<super::Frame>> {
+            // SAFETY: NSScreen class getters on the main thread; the array is bounds-checked.
+            unsafe {
+                let screens: *mut AnyObject = msg_send![objc2::class!(NSScreen), screens];
+                if screens.is_null() {
+                    return self.visible_frame().map(|frame| vec![frame]);
+                }
+                let count: usize = msg_send![screens, count];
+                let mut frames = Vec::with_capacity(count);
+                for index in 0..count {
+                    let screen: *mut AnyObject = msg_send![screens, objectAtIndex: index];
+                    if !screen.is_null() {
+                        let frame: CGRect = msg_send![screen, visibleFrame];
+                        frames.push(frame.into());
+                    }
+                }
+                if frames.is_empty() {
+                    return self.visible_frame().map(|frame| vec![frame]);
+                }
+                Ok(frames)
+            }
+        }
+
+        fn mouse_location(&self) -> Option<(f32, f32)> {
+            // SAFETY: NSEvent class getter, global screen coordinates with y up.
+            let point: CGPoint = unsafe { msg_send![objc2::class!(NSEvent), mouseLocation] };
+            Some((point.x as f32, point.y as f32))
         }
 
         fn is_maximized(&self) -> bool {

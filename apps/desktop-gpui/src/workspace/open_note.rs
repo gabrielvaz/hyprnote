@@ -5,6 +5,7 @@ mod export_modal;
 mod meeting_info;
 pub(super) mod meeting_records;
 mod memo;
+mod notion_status;
 pub(crate) mod rename_notes;
 mod summary;
 mod versions;
@@ -136,6 +137,10 @@ pub struct NoteView {
     folder_picker: Entity<FolderPicker>,
     folder_open: bool,
     folder_chip_hovered: bool,
+    /// The tab the header's Copy button just copied, shown as a checkmark until the task ends.
+    copied: Option<(NoteTab, Task<()>)>,
+    /// Unlocked fork: the header's Notion delivery indicator.
+    notion: notion_status::NotionUi,
     clock: Clock,
     floating_bar_enabled: bool,
     /// The window's Always on Top state, read when the menu opens; `None` when unknown.
@@ -345,6 +350,9 @@ enum MenuAction {
     UploadTranscript,
     ShowAudio,
     Export,
+    /// Unlocked fork: send (or resend) the note to Notion now.
+    SendToNotion,
+    OpenInNotion,
     OpenWindow,
     FloatingPanel,
     AlwaysOnTop,
@@ -360,6 +368,8 @@ struct MenuItem {
     /// Shows a trailing check (Always on Top).
     checked: bool,
     separator_before: bool,
+    /// A muted second line under the label.
+    subtitle: Option<&'static str>,
 }
 
 impl MenuItem {
@@ -371,6 +381,7 @@ impl MenuItem {
             disabled: false,
             checked: false,
             separator_before: false,
+            subtitle: None,
         }
     }
 
@@ -525,6 +536,7 @@ impl NoteView {
                 cx.emit(NoteEvent::OpenReview(event.0.clone()))
             },
         ));
+        subscriptions.push(notion_status::observe(cx));
         let templates_cancel = CancellationToken::new();
         resource_list::watch(
             &runtime,
@@ -582,6 +594,8 @@ impl NoteView {
             folder_picker,
             folder_open: false,
             folder_chip_hovered: false,
+            copied: None,
+            notion: notion_status::NotionUi::default(),
             clock: Clock::default(),
             floating_bar_enabled: true,
             always_on_top: None,
@@ -947,6 +961,7 @@ impl NoteView {
         self.load_audio(cx);
         self.load_model(cx);
         self.load_brief(cx);
+        self.load_notion(cx);
         cx.notify();
     }
 
@@ -1194,6 +1209,14 @@ impl NoteView {
         self.memo_editor()
     }
 
+    /// Unlocked fork: the memo editor of `session` when this view shows that note, for chat's
+    /// "Add to Memos".
+    pub fn memo_editor_for(&self, session: &SessionId) -> Option<Entity<EditorPane>> {
+        (self.session_id() == Some(session))
+            .then(|| self.memo_editor())
+            .flatten()
+    }
+
     pub fn dirty_memo(&self, cx: &gpui::App) -> Option<(SessionId, Entity<EditorPane>)> {
         self.session_id().cloned().zip(
             self.memo_editor()
@@ -1434,11 +1457,13 @@ impl NoteView {
             )
             .chain(self.recording_menu_items())
             .collect(),
-            vec![MenuItem::new(
+            std::iter::once(MenuItem::new(
                 Export,
                 "editor/FileDownloadIcon.svg",
                 "Export",
-            )],
+            ))
+            .chain(self.notion_menu_items())
+            .collect(),
             [
                 // A standalone note window has no "Open in New Window".
                 (!self.standalone).then(|| {
@@ -1894,6 +1919,8 @@ impl NoteView {
                 Uploads::global(cx).update(cx, |uploads, cx| uploads.show_audio(id, cx));
             }
             MenuAction::Export => self.open_export(window, cx),
+            MenuAction::SendToNotion => self.send_to_notion(cx),
+            MenuAction::OpenInNotion => self.open_in_notion(cx),
             MenuAction::OpenWindow => cx.emit(NoteEvent::Request(OpenNote::Window(id))),
             MenuAction::FloatingPanel => cx.emit(NoteEvent::OpenFloatingPanel),
             MenuAction::VersionHistory => self.open_history(window, cx),
@@ -2795,6 +2822,8 @@ impl NoteView {
                     .flex()
                     .flex_shrink_0()
                     .items_center()
+                    .children(self.notion_indicator(colors, cx))
+                    .child(self.copy_button(&current, colors, cx))
                     .when(!breadcrumb, |view| {
                         view.child(self.folder_chip(true, colors, cx))
                     })
@@ -2842,10 +2871,150 @@ impl NoteView {
             )
     }
 
+    /// The tab's whole content for the header's Copy button as `(plain, html)`: a summary or
+    /// the memo as Markdown plus HTML (from the live editor when there is one), the transcript
+    /// as "Copy transcript" formats it. Plain is empty when the tab has nothing to copy.
+    fn tab_copy_text(&self, tab: &NoteTab, cx: &gpui::App) -> (String, Option<String>) {
+        let rich = |body: &str, format: &str| {
+            let markdown = stored_markdown(body, format);
+            let html = (format != "markdown")
+                .then(|| crate::editor::rich_text::from_body(body))
+                .flatten()
+                .map(|(_, html)| html);
+            (markdown, html)
+        };
+        let live = |editor: Option<&Entity<EditorPane>>| {
+            editor
+                .and_then(|editor| editor.read(cx).document_body())
+                .map(|body| rich(&body, "json"))
+        };
+        match tab {
+            NoteTab::Summary(id) => live(
+                self.summary_editors
+                    .get(&DocumentId(id.clone()))
+                    .map(|summary| &summary.editor),
+            )
+            .or_else(|| {
+                self.details
+                    .summaries
+                    .iter()
+                    .find(|summary| &summary.id.0 == id)
+                    .map(|summary| rich(&summary.body, &summary.body_format))
+            })
+            .unwrap_or_default(),
+            NoteTab::Memos => live(self.memo_editor().as_ref()).unwrap_or_else(|| {
+                let (body, format) = &self.details.memo;
+                rich(body, format)
+            }),
+            NoteTab::Transcript => (
+                self.transcript
+                    .as_ref()
+                    .map(|view| view.read(cx).copy_text())
+                    .unwrap_or_default(),
+                None,
+            ),
+        }
+    }
+
+    /// Cheap emptiness for the Copy button's disabled state, without serializing documents.
+    fn tab_copy_empty(&self, tab: &NoteTab, cx: &gpui::App) -> bool {
+        match tab {
+            NoteTab::Summary(id) => match self.summary_editors.get(&DocumentId(id.clone())) {
+                Some(summary) => summary.editor.read(cx).is_pristine(),
+                None => self
+                    .details
+                    .summaries
+                    .iter()
+                    .find(|summary| &summary.id.0 == id)
+                    .is_none_or(|summary| summary.body.trim().is_empty()),
+            },
+            NoteTab::Memos => match self.memo_editor() {
+                Some(editor) => editor.read(cx).is_pristine(),
+                None => self.details.memo.0.trim().is_empty(),
+            },
+            NoteTab::Transcript => self
+                .transcript
+                .as_ref()
+                .is_none_or(|view| !view.read(cx).has_words()),
+        }
+    }
+
+    fn copy_tab_label(tab: &NoteTab) -> &'static str {
+        match tab {
+            NoteTab::Summary(_) => "summary",
+            NoteTab::Memos => "memos",
+            NoteTab::Transcript => "transcript",
+        }
+    }
+
+    fn copy_current_tab(&mut self, tab: NoteTab, cx: &mut Context<Self>) {
+        let label = Self::copy_tab_label(&tab);
+        let (text, html) = self.tab_copy_text(&tab, cx);
+        if text.trim().is_empty() {
+            toasts::success(format!("No {label} to copy"), cx);
+            return;
+        }
+        // Markdown as the plain flavor, HTML as the rich one where the platform takes it.
+        crate::editor::rich_text::write(cx, text, None, html);
+        toasts::success(format!("Copied {label}"), cx);
+        let reset = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1500))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            });
+        });
+        self.copied = Some((tab, reset));
+        cx.notify();
+    }
+
+    /// The header's Copy button, left of the folder button: copies the selected tab whole.
+    fn copy_button(&self, current: &NoteTab, colors: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let empty = self.tab_copy_empty(current, cx);
+        let copied = self.copied.as_ref().is_some_and(|(tab, _)| tab == current);
+        let label: SharedString = format!("Copy {}", Self::copy_tab_label(current)).into();
+        let tab = current.clone();
+        div()
+            .id("note-copy")
+            .a11y_button(label)
+            .a11y_disabled(empty)
+            .size(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(empty, |view| view.opacity(0.4))
+            .when(!empty, |view| {
+                view.cursor_pointer()
+                    .hover(|view| view.bg(colors.accent))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.copy_current_tab(tab.clone(), cx)),
+                    )
+            })
+            .group("note-copy")
+            .child(if copied {
+                icon("chat/CheckIcon.svg", 14., rgb(0x22c55e).into()).into_any_element()
+            } else {
+                icon("chat/CopyIcon.svg", 14., colors.muted_foreground)
+                    .when(!empty, |icon| {
+                        icon.group_hover("note-copy", |style| style.text_color(colors.foreground))
+                    })
+                    .into_any_element()
+            })
+            .into_any_element()
+    }
+
     fn menu(&self, colors: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let items = self.menu_items();
         let red = neutral(colors, 0xdc2626, 0xf87171);
         let submenu = self.meeting_info.as_ref().map(|(info, _)| info.clone());
+        // Unlocked fork: the shared popover surface; the submenu sits beside it, unclipped.
+        let panel = crate::ui::popover::surface(
+            div().id("note-actions-panel").w_full(),
+            &colors,
+            is_dark(colors),
+        );
         div()
             .id("note-actions")
             .a11y_group(gpui::Role::Menu, "More")
@@ -2854,11 +3023,6 @@ impl NoteView {
             .right(px(8.))
             .w(px(224.))
             .occlude()
-            .p(px(2.))
-            .border_1()
-            .border_color(colors.app_floating_border)
-            .bg(colors.app_floating_chrome)
-            .shadow_lg()
             .track_focus(&self.menu_focus)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
@@ -2890,11 +3054,8 @@ impl NoteView {
                 cx.notify();
             }))
             .child(
-                div()
+                panel
                     .p(px(6.))
-                    .border_1()
-                    .border_color(colors.app_floating_border)
-                    .bg(colors.app_floating_panel)
                     .text_color(colors.popover_foreground)
                     .children(items.into_iter().enumerate().flat_map(|(index, item)| {
                         let separator = item.separator_before.then(|| {
@@ -2931,6 +3092,7 @@ impl NoteView {
                             .gap_2()
                             .px_2()
                             .py(px(6.))
+                            .rounded(px(crate::ui::popover::ROW_RADIUS))
                             .text_sm()
                             .line_height(px(20.))
                             .when(destructive, |view| view.text_color(red))
@@ -2978,7 +3140,18 @@ impl NoteView {
                                     colors.popover_foreground
                                 },
                             ))
-                            .child(div().flex_1().child(item.label))
+                            .child(div().flex_1().child(item.label).when_some(
+                                item.subtitle,
+                                |view, subtitle| {
+                                    view.child(
+                                        div()
+                                            .text_xs()
+                                            .line_height(px(16.))
+                                            .text_color(colors.muted_foreground)
+                                            .child(subtitle),
+                                    )
+                                },
+                            ))
                             .when(item.action == MenuAction::MeetingInfo, |view| {
                                 view.child(icon(
                                     "editor/ArrowRight01Icon.svg",
@@ -2997,23 +3170,22 @@ impl NoteView {
                         separator.into_iter().chain([row])
                     })),
             )
-            // Shipping's `w-72` submenu flips to the menu's left, level with its first row.
+            // Shipping's `w-72` submenu flips to the menu's left, level with its top.
             .when_some(submenu, |view, info| {
                 view.child(
-                    div()
-                        .id("meeting-info-submenu")
-                        .a11y_group(gpui::Role::Group, "Meeting info")
-                        .absolute()
-                        .top(px(9.))
-                        .right(px(217.))
-                        .w(px(288.))
-                        .occlude()
-                        .p(px(2.))
-                        .border_1()
-                        .border_color(colors.app_floating_border)
-                        .bg(colors.app_floating_chrome)
-                        .shadow_lg()
-                        .child(info),
+                    crate::ui::popover::surface(
+                        div()
+                            .id("meeting-info-submenu")
+                            .a11y_group(gpui::Role::Group, "Meeting info")
+                            .absolute()
+                            .top_0()
+                            .right(px(228.))
+                            .w(px(288.))
+                            .occlude(),
+                        &colors,
+                        is_dark(colors),
+                    )
+                    .child(info),
                 )
             })
     }

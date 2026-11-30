@@ -876,8 +876,8 @@ impl ApplicationView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            // The host stops capture itself.
-            CompanionEvent::Stop => {}
+            // The host stops capture itself and remembers where the pill was dragged.
+            CompanionEvent::Stop | CompanionEvent::Moved(_) => {}
             CompanionEvent::OpenNote(session) => {
                 self.show_main(window, cx);
                 self.workspace

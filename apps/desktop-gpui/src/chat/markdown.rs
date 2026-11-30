@@ -294,6 +294,16 @@ impl Interaction {
         }
     }
 
+    /// Unlocked fork: the selected text when both ends lie in elements keyed under `prefix`
+    /// (one message's text).
+    pub fn selected_text_in(&self, prefix: &str) -> Option<String> {
+        let (anchor, head) = self.selection.as_ref()?;
+        if anchor == head || !anchor.key.starts_with(prefix) || !head.key.starts_with(prefix) {
+            return None;
+        }
+        self.selected_text().filter(|text| !text.trim().is_empty())
+    }
+
     /// The selected text, element by element in document order.
     pub fn selected_text(&self) -> Option<String> {
         let selection = self.selection.as_ref()?;

@@ -371,6 +371,33 @@ fn pulse(element: impl IntoElement + 'static, id: &'static str) -> impl IntoElem
     )
 }
 
+/// Unlocked fork: seven rounded bars rising and falling in a staggered loop, the summary
+/// tab's loader while the model works before any text streams in.
+fn loading_wave(color: Hsla) -> impl IntoElement {
+    const BARS: usize = 7;
+    const HEIGHT: f32 = 36.;
+    div()
+        .h(px(HEIGHT))
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .with_animation(
+            "summary-loading-wave",
+            Animation::new(Duration::from_millis(1200)).repeat(),
+            move |row, delta| {
+                row.children((0..BARS).map(|index| {
+                    let phase = delta - index as f32 / BARS as f32 * 0.6;
+                    let swing = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
+                    div()
+                        .w(px(4.))
+                        .h(px(HEIGHT * (0.25 + 0.75 * swing)))
+                        .rounded_full()
+                        .bg(color)
+                }))
+            },
+        )
+}
+
 /// A shadcn `Button`.
 fn button(
     id: &'static str,
@@ -964,50 +991,52 @@ impl NoteView {
         let local = self.model.is_some_and(|model| model.local);
         let frame = div().px_3().pt_2().pb_2();
         if job.text.trim().is_empty() {
-            let (status, tip) = if job.reasoning {
-                (
-                    "Model is thinking...",
-                    "Reasoning models think through the transcript before writing.",
-                )
+            // Unlocked fork: a centered waveform loader until the first summary text streams in.
+            let tip = if job.reasoning {
+                "The model is reading the transcript before writing."
             } else if local {
-                (
-                    "Analyzing structure...",
-                    "On-device models can take a few minutes to warm up before text appears.",
-                )
+                "On-device models can take a few minutes to warm up before text appears."
             } else {
-                (
-                    "Analyzing structure...",
-                    "Tip: The Anarlog team loves our users!",
-                )
+                "This usually takes a few seconds."
             };
-            return frame
+            return centered()
+                // `min-h-[400px]` inside the padded scroll box, like `EnhanceError`.
+                .min_h(px(504.))
                 .flex()
                 .flex_col()
-                .gap(px(2.))
-                .text_sm()
-                .text_color(colors.muted_foreground)
-                .child(pulse(
-                    div().line_height(px(20.)).child(status),
-                    "summary-status",
-                ))
+                .items_center()
+                .justify_center()
+                .px_6()
+                .text_center()
                 .child(
                     div()
+                        .mb_5()
+                        .child(loading_wave(rgb(crate::ui::theme::ACCENT_PRIMARY).into())),
+                )
+                .child(
+                    div()
+                        .max_w(px(448.))
                         .flex()
-                        .items_start()
-                        .gap(px(6.))
-                        .pl_4()
-                        .text_xs()
-                        .line_height(px(20.))
+                        .flex_col()
+                        .gap_2()
                         .child(
                             div()
-                                .mt(px(5.))
-                                .size_2()
-                                .flex_shrink_0()
-                                .border_b_1()
-                                .border_l_1()
-                                .border_color(colors.muted_foreground.opacity(0.6)),
+                                .id("summary-generating")
+                                .a11y_status("Generating summary", false)
+                                .aria_description(tip)
+                                .text_base()
+                                .line_height(px(24.))
+                                .font_weight(crate::ui::theme::MEDIUM)
+                                .text_color(colors.foreground)
+                                .child("Generating summary…"),
                         )
-                        .child(tip),
+                        .child(
+                            div()
+                                .text_sm()
+                                .line_height(px(22.75))
+                                .text_color(colors.muted_foreground)
+                                .child(tip),
+                        ),
                 )
                 .into_any_element();
         }
@@ -1094,6 +1123,7 @@ impl NoteView {
                 .items_center()
                 .gap(px(6.))
                 .cursor_pointer()
+                .rounded(px(crate::ui::popover::ROW_RADIUS))
                 .hover(move |style| style.bg(colors.accent))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.choose_template(id.clone(), window, cx)
@@ -1187,6 +1217,7 @@ impl NoteView {
                     .items_center()
                     .gap(px(6.))
                     .cursor_pointer()
+                    .rounded(px(crate::ui::popover::ROW_RADIUS))
                     .hover(move |style| style.bg(colors.accent))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.picker = None;
@@ -1223,120 +1254,116 @@ impl NoteView {
         }
         let has_search = !query.is_empty();
         Some(
-            div()
-                .id("summary-template-picker")
-                .a11y_group(gpui::Role::Menu, "Templates")
-                .w(px(320.))
-                .occlude()
-                .p(px(2.))
-                .pb_0()
-                .border_1()
-                .border_color(colors.app_floating_border)
-                .bg(colors.app_floating_chrome)
-                .shadow_lg()
-                .text_color(colors.popover_foreground)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                // Runs in the capture phase, so a click on a focusable target (the summary
-                // title, an input) still takes focus after it.
-                .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_picker(window, cx)))
-                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
-                        this.close_picker(window, cx);
-                        cx.stop_propagation();
-                    }
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .overflow_hidden()
-                        .border_1()
-                        .border_color(colors.app_floating_border)
-                        .bg(colors.app_floating_panel)
-                        .child(
-                            div().border_b_1().border_color(colors.border).py_1().child(
-                                div()
-                                    .h_8()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .px(px(10.))
-                                    .child(icon(
-                                        "editor/Search01Icon.svg",
-                                        16.,
-                                        colors.muted_foreground,
-                                    ))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_sm()
-                                            .child(picker.search.clone()),
-                                    )
-                                    .when(has_search, |view| {
-                                        view.child(
-                                            div()
-                                                .id("summary-template-clear")
-                                                .a11y_button("Clear search")
-                                                .p(px(2.))
-                                                .cursor_pointer()
-                                                .hover(move |style| style.bg(colors.accent))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    if let Some(picker) = &this.picker {
-                                                        picker.search.update(cx, |search, cx| {
-                                                            search.set_text(String::new(), cx)
-                                                        });
-                                                    }
-                                                }))
-                                                .child(icon(
-                                                    "editor/XIcon.svg",
-                                                    12.,
-                                                    colors.muted_foreground,
-                                                )),
-                                        )
-                                    }),
-                            ),
-                        )
-                        .child(
+            // Unlocked fork: the shared popover surface (12px corners, one border, one shadow).
+            crate::ui::popover::surface(
+                div()
+                    .id("summary-template-picker")
+                    .a11y_group(gpui::Role::Menu, "Templates")
+                    .w(px(320.))
+                    .occlude(),
+                &colors,
+                super::is_dark(colors),
+            )
+            .text_color(colors.popover_foreground)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // Runs in the capture phase, so a click on a focusable target (the summary
+            // title, an input) still takes focus after it.
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_picker(window, cx)))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    this.close_picker(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(
+                        div().border_b_1().border_color(colors.border).py_1().child(
                             div()
-                                .id("summary-template-results")
-                                .max_h(px(320.))
-                                .overflow_y_scroll()
-                                .p_1()
+                                .h_8()
                                 .flex()
-                                .flex_col()
-                                .children(rows),
+                                .items_center()
+                                .gap_2()
+                                .px(px(10.))
+                                .child(icon(
+                                    "editor/Search01Icon.svg",
+                                    16.,
+                                    colors.muted_foreground,
+                                ))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_sm()
+                                        .child(picker.search.clone()),
+                                )
+                                .when(has_search, |view| {
+                                    view.child(
+                                        div()
+                                            .id("summary-template-clear")
+                                            .a11y_button("Clear search")
+                                            .p(px(2.))
+                                            .cursor_pointer()
+                                            .hover(move |style| style.bg(colors.accent))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if let Some(picker) = &this.picker {
+                                                    picker.search.update(cx, |search, cx| {
+                                                        search.set_text(String::new(), cx)
+                                                    });
+                                                }
+                                            }))
+                                            .child(icon(
+                                                "editor/XIcon.svg",
+                                                12.,
+                                                colors.muted_foreground,
+                                            )),
+                                    )
+                                }),
                         ),
-                )
-                .child(
-                    div()
-                        .id("summary-see-all")
-                        .a11y_button("See all templates")
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap_1()
-                        .px_3()
-                        .py(px(6.))
-                        .text_xs()
-                        .line_height(px(16.))
-                        .font_weight(crate::ui::theme::MEDIUM)
-                        .text_color(colors.muted_foreground)
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(colors.accent).text_color(colors.foreground))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.picker = None;
-                            cx.emit(NoteEvent::OpenTemplates);
-                        }))
-                        .child("See all templates")
-                        .child(icon(
-                            "editor/ArrowRight01Icon.svg",
-                            14.,
-                            colors.muted_foreground,
-                        )),
-                )
-                .into_any_element(),
+                    )
+                    .child(
+                        div()
+                            .id("summary-template-results")
+                            .max_h(px(320.))
+                            .overflow_y_scroll()
+                            .p_1()
+                            .flex()
+                            .flex_col()
+                            .children(rows),
+                    ),
+            )
+            .child(
+                div()
+                    .id("summary-see-all")
+                    .a11y_button("See all templates")
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_1()
+                    .px_3()
+                    .py(px(6.))
+                    .text_xs()
+                    .line_height(px(16.))
+                    .font_weight(crate::ui::theme::MEDIUM)
+                    .text_color(colors.muted_foreground)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(colors.accent).text_color(colors.foreground))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.picker = None;
+                        cx.emit(NoteEvent::OpenTemplates);
+                    }))
+                    .child("See all templates")
+                    .child(icon(
+                        "editor/ArrowRight01Icon.svg",
+                        14.,
+                        colors.muted_foreground,
+                    )),
+            )
+            .into_any_element(),
         )
     }
 

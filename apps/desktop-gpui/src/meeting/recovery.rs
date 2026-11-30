@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -307,6 +307,12 @@ pub async fn recover_startup(
                 prepared.insert(primary.transcript.clone());
             }
             let recovery = Recovery::default();
+            // Unlocked fork: one chunk the provider can't transcribe used to end recovery for
+            // the whole capture (`?`), so every later chunk stayed untried and a "Discard" on
+            // the resulting toast deleted them all. Each chunk now gets its own tries; the ones
+            // that still fail keep their audio (and the marker) for the next launch, and every
+            // other chunk's words are saved and only then is its file released.
+            let mut attempts: HashMap<String, u32> = HashMap::new();
             let mut failed_chunks = HashSet::new();
             let mut deferred_error: Option<ServiceError> = None;
             loop {
@@ -318,30 +324,11 @@ pub async fn recover_startup(
                 if pending.is_empty() {
                     break;
                 }
-                let mut progressed = false;
                 for chunk in pending {
-                    match resolve_chunk_target(&chunk, &primary, &inherited) {
-                        Some(target) if target.transcript == primary.transcript => {
-                            if !prepared.contains(&target.transcript) {
-                                ensure_transcript_ready(runtime, &store, &session, target).await?;
-                                prepared.insert(target.transcript.clone());
-                            }
-                            let gap = chunk_interval(&chunk, target.started);
-                            recovery
-                                .repair(
-                                    &store,
-                                    session.clone(),
-                                    target.transcript.clone(),
-                                    chunk,
-                                    vec![gap],
-                                    &resolver,
-                                )
-                                .await?;
-                            progressed = true;
-                        }
+                    let chunk_id = chunk.id.clone();
+                    let outcome = match resolve_chunk_target(&chunk, &primary, &inherited) {
                         Some(target) => {
-                            let chunk_id = chunk.id.clone();
-                            let outcome = async {
+                            async {
                                 if !prepared.contains(&target.transcript) {
                                     ensure_transcript_ready(runtime, &store, &session, target)
                                         .await?;
@@ -359,27 +346,30 @@ pub async fn recover_startup(
                                     )
                                     .await
                             }
-                            .await;
-                            match outcome {
-                                Ok(()) => progressed = true,
-                                Err(error) => {
-                                    deferred_error.get_or_insert(error);
-                                    failed_chunks.insert(chunk_id);
-                                }
-                            }
+                            .await
                         }
                         None => {
-                            deferred_error.get_or_insert_with(|| {
-                                failure(
-                                    "Audio from an earlier interrupted recording in this note can't be recovered here.",
-                                )
-                            });
-                            failed_chunks.insert(chunk.id);
+                            // Nothing here can place it; retrying won't change that.
+                            attempts.insert(chunk_id.clone(), STARTUP_CHUNK_ATTEMPTS);
+                            Err(failure(
+                                "Audio from an earlier interrupted recording in this note can't be recovered here.",
+                            ))
+                        }
+                    };
+                    if let Err(error) = outcome {
+                        let tries = attempts.entry(chunk_id.clone()).or_default();
+                        *tries += 1;
+                        tracing::warn!(
+                            chunk = %chunk_id,
+                            attempts = *tries,
+                            %error,
+                            "startup_recovery_chunk_failed"
+                        );
+                        if *tries >= STARTUP_CHUNK_ATTEMPTS {
+                            deferred_error.get_or_insert(error);
+                            failed_chunks.insert(chunk_id);
                         }
                     }
-                }
-                if !progressed {
-                    break;
                 }
             }
             if let Some(error) = deferred_error {
@@ -459,7 +449,16 @@ pub async fn discard(
         if !retained {
             return delete_capture_audio(&directory);
         }
-        // A retained capture keeps its recording; only its recovery chunks and partials go.
+        // A retained capture keeps its recording; only its recovery chunks and partials go,
+        // and only while that recording still holds their audio (Regenerate transcript can
+        // transcribe it again). Without it the chunks are the only copy, so they stay.
+        if !directory.join("audio.mp3").is_file() {
+            tracing::warn!(
+                ?directory,
+                "discard_kept_recovery_chunks_without_full_recording"
+            );
+            return Ok(());
+        }
         match std::fs::remove_dir_all(directory.join(RECOVERY_DIR)) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             result => result,
@@ -473,6 +472,39 @@ pub async fn discard(
 
 /// The recorder's chunk directory, where it leaves a partial chunk it can't decode in place.
 const RECOVERY_DIR: &str = "audio-recovery";
+
+/// Unlocked fork: how often one launch tries a chunk before leaving it (and its audio) for the
+/// next launch. A second try covers a provider that was still warming up.
+const STARTUP_CHUNK_ATTEMPTS: u32 = 2;
+
+/// Unlocked fork: a chunk whose every channel stays under this RMS (about -54 dBFS) holds no
+/// speech, so a provider that returns no words for it is right, not failing.
+const SILENT_RMS: f64 = 0.002;
+
+/// Whether a chunk's audio is silence on every channel. Undecodable audio isn't silence.
+async fn chunk_is_silent(path: PathBuf) -> bool {
+    tokio::task::spawn_blocking(move || {
+        use anlg_audio_utils::Source;
+        let Ok(source) = anlg_audio_utils::source_from_path(&path) else {
+            return false;
+        };
+        let channels = usize::from(u16::from(source.channels())).max(1);
+        let mut energy = vec![0f64; channels];
+        let mut frames = 0u64;
+        for (index, sample) in source.enumerate() {
+            energy[index % channels] += f64::from(sample) * f64::from(sample);
+            if index % channels == channels - 1 {
+                frames += 1;
+            }
+        }
+        frames > 0
+            && energy
+                .iter()
+                .all(|energy| (energy / frames as f64).sqrt() < SILENT_RMS)
+    })
+    .await
+    .unwrap_or(false)
+}
 
 /// Whether a nonempty partial chunk the recorder couldn't decode is still waiting; recovery
 /// can't transcribe it, so it isn't finished.
@@ -721,9 +753,15 @@ impl Recovery {
                 });
             }
         }
-        if words.is_empty() && gaps.iter().any(|gap| gap.end > gap.start) {
+        // Unlocked fork: a silent minute (both sides muted) has no words to find; failing it
+        // kept a finished recording "incomplete" forever. Audible audio with no words still
+        // fails, and its chunk stays for a retry.
+        if words.is_empty()
+            && gaps.iter().any(|gap| gap.end > gap.start)
+            && !chunk_is_silent(path.clone()).await
+        {
             return Err(failure(
-                "Recovery provider returned no words; chunk retained for retry.",
+                "The transcription provider returned no words for a minute of audio; it is kept for a retry.",
             ));
         }
         self.check(generation)?;

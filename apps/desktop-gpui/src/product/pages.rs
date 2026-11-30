@@ -1561,12 +1561,36 @@ impl PreferencesView {
                     })
                     .child(self.switch_row(
                         "floating_bar_enabled",
-                        "Show floating bar",
-                        None,
+                        "Show floating meeting controls",
+                        Some("A small pill with the live transcript, snapshots and stop."),
                         true,
                         &colors,
                         cx,
                     ))
+                    .when(self.flag("floating_bar_enabled"), |view| {
+                        let size = self.text("floating_bar_size");
+                        view.child(controls::nested(&colors).child(setting_row(
+                            "Size",
+                            None,
+                            true,
+                            self.dropdown_select(
+                                "floating_bar_size",
+                                vec![
+                                    SelectOption::new("default", "Default"),
+                                    SelectOption::new("compact", "Compact"),
+                                ],
+                                if size == "compact" { "compact" } else { "default" },
+                                "Select size",
+                                self.writable("floating_bar_size"),
+                                false,
+                                controls::CONTROL_WIDTH,
+                                |this, value, cx| this.set("floating_bar_size", json!(value), cx),
+                                window,
+                                cx,
+                            ),
+                            &colors,
+                        )))
+                    })
                     .child(self.switch_row(
                         "auto_summarize_meetings",
                         "Summarize meetings automatically",
@@ -1798,17 +1822,6 @@ impl PreferencesView {
     pub(super) fn dictation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme(window);
         let pro = super::account::local_features(cx);
-        let keys = super::dictation_shortcut::labels(&self.text("dictation_shortcut"));
-        let chip = |label: String| {
-            div()
-                .px(px(6.))
-                .py(px(2.))
-                .border_1()
-                .border_color(colors.border)
-                .bg(colors.muted)
-                .text_xs()
-                .child(label)
-        };
         page("Dictation", 32.)
             .child(plan_gate(
                 pro,
@@ -1825,114 +1838,11 @@ impl PreferencesView {
                         &colors,
                         cx,
                     ))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_4()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(crate::ui::theme::MEDIUM)
-                                            .child("Dictation shortcut"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("dictation-shortcut")
-                                            .a11y_button(if self.recording_shortcut {
-                                                "Press shortcut…".to_owned()
-                                            } else {
-                                                format!("Dictation shortcut, {}", keys.join(" "))
-                                            })
-                                            .track_focus(&self.shortcut_focus)
-                                            .h(px(36.))
-                                            .px_4()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .border_1()
-                                            .border_color(colors.input)
-                                            .bg(colors.background)
-                                            .text_sm()
-                                            .font_weight(crate::ui::theme::MEDIUM)
-                                            .shadow_xs()
-                                            .cursor_pointer()
-                                            .hover(|style| style.bg(colors.accent))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.toggle_shortcut_recording(window, cx)
-                                            }))
-                                            .on_key_down(cx.listener(
-                                                |this, event: &KeyDownEvent, _, cx| {
-                                                    this.record_shortcut(event, cx)
-                                                },
-                                            ))
-                                            .when(self.recording_shortcut, |view| {
-                                                view.child("Press shortcut…")
-                                            })
-                                            .when(!self.recording_shortcut, |view| {
-                                                view.children(keys.into_iter().map(chip))
-                                            }),
-                                    ),
-                            )
-                            .when_some(self.shortcut_error.clone(), |view, error| {
-                                view.child(
-                                    div()
-                                        .id("shortcut-error")
-                                        .a11y_status(error.clone(), true)
-                                        .text_sm()
-                                        .text_color(colors.destructive)
-                                        .child(error),
-                                )
-                            })
-                            .when(cfg!(target_os = "macos"), |view| {
-                                view.child(
-                                    div().flex().gap_2().children(
-                                        [("Fn", "Fn / Globe"), ("RightCommand", "Right Command")]
-                                            .into_iter()
-                                            .map(|(value, label)| {
-                                                div()
-                                                    .id(value)
-                                                    .a11y_button(label)
-                                                    .h(px(28.))
-                                                    .px_2()
-                                                    .flex()
-                                                    .items_center()
-                                                    .border_1()
-                                                    .border_color(colors.input)
-                                                    .bg(colors.background)
-                                                    .shadow_xs()
-                                                    .text_xs()
-                                                    .font_weight(crate::ui::theme::MEDIUM)
-                                                    .cursor_pointer()
-                                                    .hover(|style| style.bg(colors.accent))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.save_shortcut(value.into(), cx)
-                                                    }))
-                                                    .child(label)
-                                            }),
-                                    ),
-                                )
-                            }),
-                    )
+                    .child(self.dictation_shortcuts(&colors, cx))
                     .child(self.microphone_row(window, cx))
                     .child(self.gated_switch_row(
                         "dictation_live_preview",
                         "Live transcript preview",
-                        None,
-                        pro,
-                        true,
-                        &colors,
-                        cx,
-                    ))
-                    .child(self.gated_switch_row(
-                        "dictation_hands_free",
-                        "Hands-free dictation",
                         None,
                         pro,
                         true,
@@ -2224,47 +2134,6 @@ impl PreferencesView {
                     }),
             cx))
             .into_any_element()
-    }
-
-    fn toggle_shortcut_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_recording_shortcut(!self.recording_shortcut, cx);
-        if self.recording_shortcut {
-            self.shortcut_error = None;
-            self.shortcut_focus.focus(window, cx);
-        }
-        cx.notify();
-    }
-
-    fn record_shortcut(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        use super::dictation_shortcut::{Recorded, record};
-        if !self.recording_shortcut {
-            return;
-        }
-        cx.stop_propagation();
-        if event.is_held {
-            return;
-        }
-        match record(&event.keystroke) {
-            Recorded::Cancel => {
-                self.set_recording_shortcut(false, cx);
-                cx.notify();
-            }
-            Recorded::Ignore => {}
-            Recorded::Shortcut(shortcut) => self.save_shortcut(shortcut, cx),
-        }
-    }
-
-    /// Validates before saving, like the shortcut plugin; an invalid choice keeps the old one.
-    fn save_shortcut(&mut self, shortcut: String, cx: &mut Context<Self>) {
-        self.set_recording_shortcut(false, cx);
-        match crate::dictation::shortcut::validate(&shortcut) {
-            Ok(()) => {
-                self.shortcut_error = None;
-                self.set("dictation_shortcut", json!(shortcut), cx);
-            }
-            Err(error) => self.shortcut_error = Some(error.to_string()),
-        }
-        cx.notify();
     }
 
     pub(super) fn add_dictionary_terms(&mut self, cx: &mut Context<Self>) {

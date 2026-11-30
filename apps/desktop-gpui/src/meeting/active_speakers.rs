@@ -419,12 +419,27 @@ async fn resolve_human(
     name: &str,
     statements: &mut Vec<anlg_db_execute::TransactionStatement>,
 ) -> Result<Option<String>> {
+    // Unlocked fork: the user's own contact (or their name) never names a remote voice.
+    let me = services
+        .executor
+        .execute(store::SELF_SQL.into(), vec![])
+        .await
+        .map_err(failure)?;
+    let my_name = me
+        .first()
+        .and_then(|row| row["name"].as_str())
+        .unwrap_or_default();
+    if !my_name.trim().is_empty() && name_key(my_name) == name_key(name) {
+        return Ok(None);
+    }
     let rows = services.executor.execute(
-        "SELECT h.id, EXISTS (SELECT 1 FROM session_participants p WHERE p.session_id = s.id AND p.human_id = h.id AND p.deleted_at IS NULL AND p.source = 'excluded') AS excluded, EXISTS (SELECT 1 FROM session_participants p WHERE p.session_id = s.id AND p.human_id = h.id AND p.deleted_at IS NULL) AS participant FROM sessions s JOIN humans h ON h.workspace_id = s.workspace_id AND h.deleted_at IS NULL AND lower(trim(h.name)) = lower(?) WHERE s.id = ? AND s.deleted_at IS NULL ORDER BY participant DESC, h.created_at, h.id LIMIT 1".into(),
+        format!("SELECT h.id, EXISTS (SELECT 1 FROM session_participants p WHERE p.session_id = s.id AND p.human_id = h.id AND p.deleted_at IS NULL AND p.source = 'excluded') AS excluded, EXISTS (SELECT 1 FROM session_participants p WHERE p.session_id = s.id AND p.human_id = h.id AND p.deleted_at IS NULL) AS participant, h.id IS ({}) AS is_self FROM sessions s JOIN humans h ON h.workspace_id = s.workspace_id AND h.deleted_at IS NULL AND lower(trim(h.name)) = lower(?) WHERE s.id = ? AND s.deleted_at IS NULL ORDER BY participant DESC, h.created_at, h.id LIMIT 1", store::SELF_ID_SQL),
         vec![json!(name.trim()), json!(session)],
     ).await.map_err(failure)?;
     let human_id = match rows.first() {
-        Some(row) if row["excluded"].as_i64() == Some(1) => return Ok(None),
+        Some(row) if row["excluded"].as_i64() == Some(1) || row["is_self"].as_i64() == Some(1) => {
+            return Ok(None);
+        }
         Some(row) => store::string(row, "id")?.to_owned(),
         None => {
             let id = uuid::Uuid::new_v4().to_string();

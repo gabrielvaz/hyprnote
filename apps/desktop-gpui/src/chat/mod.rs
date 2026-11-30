@@ -5,6 +5,7 @@
 pub mod assets;
 pub mod composer;
 pub mod markdown;
+mod memo;
 pub mod search;
 pub mod state;
 pub mod store;
@@ -152,6 +153,11 @@ pub struct ChatView {
     /// The first visible result of each search card's carousel.
     carousels: std::collections::HashMap<String, usize>,
     copied: Option<String>,
+    /// Unlocked fork: the reply just added to the note's memo, shown with a check like copy.
+    added_to_memo: Option<String>,
+    /// Unlocked fork: the text selected in a reply when its "Add to Memos" button was pressed;
+    /// the press itself clears the selection before the click lands.
+    memo_selection: Option<(String, String)>,
     pub(crate) markdown: markdown::Interaction,
     right_fraction: f32,
     restore_sidebar: bool,
@@ -254,6 +260,8 @@ impl ChatView {
             expanded: HashSet::new(),
             carousels: Default::default(),
             copied: None,
+            added_to_memo: None,
+            memo_selection: None,
             markdown: markdown::Interaction::default(),
             right_fraction: 0.3,
             restore_sidebar: false,
@@ -1246,6 +1254,92 @@ impl ChatView {
             let _ = this.update(cx, |this, cx| {
                 if this.copied.as_deref() == Some(id.as_str()) {
                     this.copied = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Unlocked fork: whether replies offer "Add to Memos": only in a note's chat.
+    fn memo_available(&self) -> bool {
+        self.context.is_some()
+    }
+
+    /// Unlocked fork: remembers the reply's selected text as its "Add to Memos" button is
+    /// pressed, before the chat's own press handler clears the selection.
+    fn press_add_to_memo(&mut self, id: &str) {
+        self.memo_selection = self
+            .markdown
+            .selected_text_in(&format!("chat-md-{id}-"))
+            .map(|text| (id.to_owned(), text));
+    }
+
+    /// Unlocked fork: appends a reply (or the text selected in it) to the attached note's
+    /// memo. The open memo editor takes it as one undoable edit; otherwise the stored memo is
+    /// saved against the revision read.
+    fn add_to_memo(&mut self, id: String, text: String, cx: &mut Context<Self>) {
+        let Some(session) = self.context.clone() else {
+            return;
+        };
+        let (text, markdown) = match self.memo_selection.take() {
+            Some((selected, text)) if selected == id => (text, false),
+            _ => (text, true),
+        };
+        let fragment = match memo::fragment(&text, markdown) {
+            Ok(fragment) => fragment,
+            Err(_) => {
+                crate::application::toasts::error("Nothing to add to Memos", cx);
+                return;
+            }
+        };
+        let editor = match &self.note {
+            Some(note) => note
+                .read_with(cx, |note, _| note.memo_editor_for(&session))
+                .ok()
+                .flatten(),
+            None => self
+                .workspace
+                .read_with(cx, |workspace, cx| workspace.memo_editor_for(&session, cx))
+                .ok()
+                .flatten(),
+        };
+        if let Some(editor) = editor {
+            let body = fragment.to_string();
+            match editor.update(cx, |editor, cx| editor.append_content(&body, cx)) {
+                Ok(()) => self.added_to_memo(id, cx),
+                Err(error) => crate::application::toasts::error(
+                    format!("Could not add to Memos: {error}"),
+                    cx,
+                ),
+            }
+            return;
+        }
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let result = memo::append_stored(runtime, session, fragment).await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(()) => this.added_to_memo(id, cx),
+                Err(error) => crate::application::toasts::error(
+                    format!("Could not add to Memos: {error}"),
+                    cx,
+                ),
+            });
+        })
+        .detach();
+    }
+
+    fn added_to_memo(&mut self, id: String, cx: &mut Context<Self>) {
+        crate::application::toasts::success("Added to Memos", cx);
+        self.added_to_memo = Some(id.clone());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1500))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.added_to_memo.as_deref() == Some(id.as_str()) {
+                    this.added_to_memo = None;
                     cx.notify();
                 }
             });

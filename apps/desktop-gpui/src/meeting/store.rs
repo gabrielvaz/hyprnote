@@ -18,31 +18,66 @@ pub struct TranscriptStore(pub RuntimeHandle);
 pub struct SessionTranscript {
     pub segments: Vec<Arc<RenderedTranscriptSegment>>,
     pub transcripts: Vec<Transcript>,
-    /// The label the local user's microphone gets in calls; see [`self_speaker`].
-    pub self_label: String,
+    /// The local user's microphone in calls; see [`self_speaker`].
+    pub me: SelfSpeaker,
 }
 
-/// Unlocked fork: the renderer's id for the local user. With it, a recording that has
-/// both a microphone and a system-audio channel (a call) labels the microphone's
-/// unassigned speech with the "Your name" setting, or "You" when it is empty.
+/// Unlocked fork: the renderer's id for the local user when no self contact exists yet.
+/// Normally the user is their own contact (`workspace::contacts::me`), and a recording that
+/// has both a microphone and a system-audio channel (a call) attributes the microphone's
+/// unassigned speech to that contact.
 pub const SELF_SPEAKER_ID: &str = "anarlog:local-user";
 
-/// The "Your name" setting as one `name` column; no row (or NULL) when unset.
-pub const USER_NAME_SQL: &str = "SELECT json_extract(value_json, '$') AS name FROM app_settings WHERE id = 'user_display_name' AND json_valid(value_json) AND json_type(value_json) = 'text'";
+/// The user's name as one `name` column: the self contact's name, else the "Your name"
+/// setting; NULL when neither is set.
+pub const USER_NAME_SQL: &str = crate::workspace::contacts::me::SELF_NAME_SQL;
 
-/// Names the local user in `humans` and returns the label their microphone gets in calls.
-pub fn self_speaker(name: Option<&str>, humans: &mut Vec<RenderTranscriptHuman>) -> String {
-    match name.map(str::trim).filter(|name| !name.is_empty()) {
+/// The self contact's `id` and the user's `name` in one row.
+pub const SELF_SQL: &str = crate::workspace::contacts::me::SELF_SQL;
+
+/// The self contact's id as one `id` column; no row without one.
+pub const SELF_ID_SQL: &str = crate::workspace::contacts::me::SELF_ID_SQL;
+
+/// Who speaks into the microphone in calls: the self contact's id and their label.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelfSpeaker {
+    pub id: String,
+    pub label: String,
+}
+
+impl Default for SelfSpeaker {
+    fn default() -> Self {
+        Self {
+            id: SELF_SPEAKER_ID.into(),
+            label: "You".into(),
+        }
+    }
+}
+
+/// Names the local user in `humans` and returns who their microphone is in calls: the self
+/// contact `id` (or [`SELF_SPEAKER_ID`] without one), labeled `name` or "You".
+pub fn self_speaker(
+    id: Option<&str>,
+    name: Option<&str>,
+    humans: &mut Vec<RenderTranscriptHuman>,
+) -> SelfSpeaker {
+    let id = id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .unwrap_or(SELF_SPEAKER_ID)
+        .to_owned();
+    let label = match name.map(str::trim).filter(|name| !name.is_empty()) {
         Some(name) => {
-            humans.retain(|human| human.human_id != SELF_SPEAKER_ID);
+            humans.retain(|human| human.human_id != id);
             humans.push(RenderTranscriptHuman {
-                human_id: SELF_SPEAKER_ID.into(),
+                human_id: id.clone(),
                 name: name.into(),
             });
             name.to_owned()
         }
         None => "You".to_owned(),
-    }
+    };
+    SelfSpeaker { id, label }
 }
 
 #[derive(Clone)]
@@ -80,18 +115,18 @@ impl TranscriptStore {
                 vec![json!(session), json!(session)],
             ).await.map_err(failure)?;
             let mut humans = humans.into_iter().map(|row| serde_json::from_value::<RenderTranscriptHuman>(row).map_err(failure)).collect::<Result<Vec<_>>>()?;
-            let user_name = services.executor.execute(USER_NAME_SQL.into(), vec![]).await.map_err(failure)?;
-            let self_label = self_speaker(user_name.first().and_then(|row| row["name"].as_str()), &mut humans);
+            let me = services.executor.execute(SELF_SQL.into(), vec![]).await.map_err(failure)?;
+            let me = self_speaker(me.first().and_then(|row| row["id"].as_str()), me.first().and_then(|row| row["name"].as_str()), &mut humans);
             let inputs = transcripts.iter().map(Transcript::render_input).collect::<Result<Vec<_>>>()?;
             let segments = anlg_transcript::render_transcript_segments(RenderTranscriptRequest {
                 speaker_context: None,
                 preview: None,
                 transcripts: inputs,
                 participant_human_ids: Vec::new(),
-                self_human_id: Some(SELF_SPEAKER_ID.into()),
+                self_human_id: Some(me.id.clone()),
                 humans,
             }).into_iter().map(Arc::new).collect();
-            Ok(SessionTranscript { segments, transcripts, self_label })
+            Ok(SessionTranscript { segments, transcripts, me })
         })
     }
 

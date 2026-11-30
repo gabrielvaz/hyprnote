@@ -174,8 +174,12 @@ pub fn render(meeting: &CanonicalMeeting) -> Result<Vec<anlg_export_core::Transc
         self_human_id: None,
     };
     if let Some(name) = &meeting.self_speaker_name {
-        crate::meeting::store::self_speaker(Some(name), &mut request.humans);
-        request.self_human_id = Some(crate::meeting::store::SELF_SPEAKER_ID.into());
+        let me = crate::meeting::store::self_speaker(
+            meeting.self_speaker_id.as_deref(),
+            Some(name),
+            &mut request.humans,
+        );
+        request.self_human_id = Some(me.id);
     }
     Ok(anlg_transcript::render_transcript_segments(request)
         .into_iter()

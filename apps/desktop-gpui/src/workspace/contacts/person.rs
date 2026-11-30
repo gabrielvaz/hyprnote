@@ -410,7 +410,9 @@ impl Contacts {
         };
         let human = self.data.human(&page.id).cloned().unwrap_or_default();
         let owner = self.owner();
-        let read_only = human.id == owner;
+        // Unlocked fork: the contact chosen as "me" stays editable; its name is "Your name".
+        let you = self.data.is_self(&human.id);
+        let read_only = human.id == owner && !you;
         let name = human.avatar_name();
         let compact = avatar::person(human.avatar.as_ref(), &name, 24.);
         let large = avatar::person(human.avatar.as_ref(), &name, 64.);
@@ -453,6 +455,8 @@ impl Contacts {
                         div()
                             .py_6()
                             .flex()
+                            .flex_col()
+                            .gap_2()
                             .items_center()
                             .justify_center()
                             .border_b_1()
@@ -468,7 +472,9 @@ impl Contacts {
                                         cx,
                                     ))
                                 }
-                            }),
+                            })
+                            // Unlocked fork: the contact chosen as "me".
+                            .when(you, |view| view.child(super::list::you_badge(colors))),
                     )
                     .when(!read_only, |view| {
                         view.children(self.enrich_status(&human, colors, cx))

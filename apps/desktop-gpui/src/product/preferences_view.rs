@@ -83,6 +83,8 @@ pub struct PreferencesView {
     pub(super) recording_shortcut: bool,
     pub(super) shortcut_error: Option<String>,
     pub(super) shortcut_focus: gpui::FocusHandle,
+    /// Unlocked fork: which dictation shortcut the recorder fills, and its modifier state.
+    pub(super) shortcut_capture: super::dictation_shortcut::Capture,
     pub(super) dictation_try: Entity<TextInput>,
     /// The transcript last copied from "Last dictation", for its Copied label.
     pub(super) dictation_copied: Option<SharedString>,
@@ -127,6 +129,12 @@ impl PreferencesView {
                     let name = input.read(cx).buffer.text.trim().to_owned();
                     if this.text(USER_NAME_KEY) != name {
                         this.set(USER_NAME_KEY, serde_json::json!(name), cx);
+                        // Unlocked fork: "Your name" is the self contact's name.
+                        if let Err(error) =
+                            crate::workspace::contacts::me::rename(&this.runtime, name)
+                        {
+                            tracing::warn!(%error, "the self contact was not renamed");
+                        }
                     }
                 }
             });
@@ -179,6 +187,7 @@ impl PreferencesView {
             recording_shortcut: false,
             shortcut_error: None,
             shortcut_focus: cx.focus_handle(),
+            shortcut_capture: Default::default(),
             dictation_try,
             dictation_copied: None,
             ticket,
@@ -255,11 +264,14 @@ impl PreferencesView {
         .detach();
     }
 
+    /// Fills "Your name" from the stored setting, and later follows it (it mirrors the self
+    /// contact's name, which Contacts can edit) unless the field holds an unsaved edit.
     fn load_user_name(&mut self, cx: &mut Context<Self>) {
-        if self.user_name_loaded {
+        let name = self.text(USER_NAME_KEY);
+        let shown = self.user_name_input.read(cx).buffer.text.trim().to_owned();
+        if self.user_name_loaded && (shown == name || self.desired.contains_key(USER_NAME_KEY)) {
             return;
         }
-        let name = self.text(USER_NAME_KEY);
         self.user_name_input
             .update(cx, |input, cx| input.set_text(name, cx));
         self.user_name_loaded = true;
@@ -529,6 +541,9 @@ impl PreferencesView {
     /// Dictation's own shortcut pauses while the recorder listens for a new one.
     pub(super) fn set_recording_shortcut(&mut self, recording: bool, cx: &mut gpui::App) {
         self.recording_shortcut = recording;
+        if !recording {
+            self.shortcut_capture = Default::default();
+        }
         if let Some(status) = crate::dictation::DictationStatus::global(cx) {
             status.update(cx, |status, cx| {
                 status.set_capturing_shortcut(recording, cx)

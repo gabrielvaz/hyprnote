@@ -8,9 +8,9 @@ use std::{
 use desktop_runtime::{AttachmentId, CancellationToken, DocumentSnapshot, HumanId, ServiceError};
 use futures::{StreamExt, channel::oneshot};
 use gpui::{
-    App, ClipboardItem, Context, ElementInputHandler, Entity, EventEmitter, FocusHandle, Focusable,
-    ListAlignment, ListOffset, ListState, MouseButton, Pixels, Point, SharedString, Window, canvas,
-    div, list, prelude::*, px,
+    App, Context, ElementInputHandler, Entity, EventEmitter, FocusHandle, Focusable, ListAlignment,
+    ListOffset, ListState, MouseButton, Pixels, Point, SharedString, Window, canvas, div, list,
+    prelude::*, px,
 };
 
 use super::{
@@ -740,6 +740,19 @@ impl EditorPane {
         let result = Document::parse(body.to_string().into())
             .and_then(|fragment| model.replace_all(fragment));
         self.edited(before, result, cx);
+    }
+
+    /// Unlocked fork: chat's "Add to Memos". `body` (TipTap JSON) goes after the last block as
+    /// one undoable edit that autosaves.
+    pub fn append_content(&mut self, body: &str, cx: &mut Context<Self>) -> EditResult<()> {
+        let Some(model) = &mut self.model else {
+            return Err("Memos are still loading".into());
+        };
+        let before = model.revision;
+        Document::parse(body.to_owned().into())
+            .and_then(|fragment| model.append_blocks(fragment))?;
+        self.edited(before, Ok(()), cx);
+        Ok(())
     }
 
     /// Shipping's `replaceContent` for text streamed into the document (the pre-meeting
@@ -1566,10 +1579,12 @@ impl EditorPane {
                 }
                 match result {
                     Ok(payload) => {
-                        cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(
+                        super::rich_text::write(
+                            cx,
                             payload.text,
-                            payload.metadata,
-                        ));
+                            Some(payload.metadata),
+                            Some(payload.html),
+                        );
                         if cut && let Some(model) = &mut this.model {
                             if model.revision != revision || model.selection != selection {
                                 this.message =

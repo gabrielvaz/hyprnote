@@ -29,6 +29,20 @@ struct Menu {
     kind: Kind,
     id: SharedString,
     pinned: bool,
+    /// The row is the contact chosen as "me".
+    you: bool,
+}
+
+/// Unlocked fork: the "You" badge on the contact chosen as "me".
+pub(super) fn you_badge(colors: Theme) -> impl IntoElement {
+    text_xs(div())
+        .flex_shrink_0()
+        .px_1p5()
+        .rounded_sm()
+        .bg(colors.muted)
+        .text_color(colors.muted_foreground)
+        .debug_selector(|| "contact-you-badge".into())
+        .child("You")
 }
 
 #[derive(Clone)]
@@ -186,6 +200,7 @@ impl ContactsList {
         subtitle: Option<SharedString>,
         pinned: bool,
         read_only: bool,
+        you: bool,
         active: bool,
         colors: Theme,
         cx: &mut Context<Self>,
@@ -268,6 +283,7 @@ impl ContactsList {
                             kind,
                             id: menu_id.clone(),
                             pinned,
+                            you,
                         });
                         cx.notify();
                     }),
@@ -281,9 +297,17 @@ impl ContactsList {
                     .min_w_0()
                     .child(
                         div()
-                            .font_weight(crate::ui::theme::MEDIUM)
-                            .truncate()
-                            .child(title),
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .font_weight(crate::ui::theme::MEDIUM)
+                                    .truncate()
+                                    .child(title),
+                            )
+                            .when(you, |view| view.child(you_badge(colors))),
                     )
                     .when_some(subtitle, |view, subtitle| {
                         view.child(
@@ -401,6 +425,7 @@ impl ContactsList {
         &self,
         human: &Human,
         read_only: bool,
+        you: bool,
         active: bool,
         colors: Theme,
         cx: &mut Context<Self>,
@@ -424,6 +449,7 @@ impl ContactsList {
             subtitle,
             read_only || human.pinned,
             read_only,
+            you,
             active,
             colors,
             cx,
@@ -452,6 +478,7 @@ impl ContactsList {
             None,
             read_only || organization.pinned,
             read_only,
+            false,
             active,
             colors,
             cx,
@@ -466,7 +493,7 @@ impl ContactsList {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         match item {
-            Item::Person(human) => self.person(human, false, active, colors, cx),
+            Item::Person(human) => self.person(human, false, false, active, colors, cx),
             Item::Organization(organization) => {
                 self.organization(organization, false, active, colors, cx)
             }
@@ -693,10 +720,17 @@ impl ContactsList {
             Kind::Human => "Contact",
             Kind::Organization => "Organization",
         };
-        let labels = [
-            format!("{} {noun}", if menu.pinned { "Unpin" } else { "Pin" }),
-            format!("Delete {noun}"),
-        ];
+        // Unlocked fork: "This is me" makes a person your own contact.
+        let mut labels = vec![format!(
+            "{} {noun}",
+            if menu.pinned { "Unpin" } else { "Pin" }
+        )];
+        if menu.kind == Kind::Human && !menu.you {
+            labels.push("This is me".to_owned());
+        }
+        if !menu.you {
+            labels.push(format!("Delete {noun}"));
+        }
         deferred(
             anchored().position(menu.position).snap_to_window().child(
                 div()
@@ -715,6 +749,7 @@ impl ContactsList {
                     }))
                     .children(labels.into_iter().enumerate().map(|(index, label)| {
                         let menu = menu.clone();
+                        let is_me = label == "This is me";
                         text_sm(div())
                             .id(("contacts-menu-item", index))
                             .a11y_menu_item(label.clone())
@@ -731,6 +766,8 @@ impl ContactsList {
                                 this.contacts(cx, |contacts, cx| {
                                     if index == 0 {
                                         contacts.toggle_pin(kind, id, cx)
+                                    } else if is_me {
+                                        contacts.set_self(id, cx)
                                     } else {
                                         contacts.delete(kind, id, cx)
                                     }
@@ -787,7 +824,9 @@ impl Render for ContactsList {
                     .track_scroll(&self.scroll)
                     .when_some(me, |view, me| {
                         let is_active = active(Selection::Person(me.id.clone()));
-                        view.child(self.person(me, true, is_active, colors, cx))
+                        // Unlocked fork: the contact chosen as "me" is editable like any other.
+                        let read_only = !data.is_self(&me.id);
+                        view.child(self.person(me, read_only, true, is_active, colors, cx))
                     })
                     .children(self.new_person_form(window, colors, cx))
                     .children(sections.team.iter().map(|organization| {

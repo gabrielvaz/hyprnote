@@ -97,7 +97,14 @@ pub fn render_speaker_label(
 ) -> String {
     if let Some(ctx) = ctx {
         if let Some(human_id) = key.speaker_human_id.as_ref() {
-            if let Some(name) = ctx.human_name_by_id.get(human_id) {
+            let name = ctx.human_name_by_id.get(human_id);
+            // Unlocked fork: the local user's own contact never shows as a raw id.
+            if ctx.self_human_id.as_ref() == Some(human_id)
+                && name.is_none_or(|name| name.trim().is_empty())
+            {
+                return "You".to_string();
+            }
+            if let Some(name) = name {
                 return name.clone();
             }
             return human_id.clone();

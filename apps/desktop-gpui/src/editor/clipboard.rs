@@ -7,8 +7,11 @@ use super::{
 };
 
 pub struct CopyPayload {
+    /// Plain-text flavor: Markdown for whole blocks, the bare text inside one block.
     pub text: String,
     pub metadata: String,
+    /// Rich flavor for other apps (Notion, Google Docs, Mail).
+    pub html: String,
 }
 
 /// `source` is the copied document's id, which a paste compares with its own.
@@ -36,18 +39,25 @@ pub fn copy(document: &Document, selection: Selection, source: &str) -> EditResu
 }
 
 fn payload(blocks: Vec<NodeRef>, open: u8, source: &str) -> EditResult<CopyPayload> {
-    let text = blocks
-        .iter()
-        .map(plain_block)
-        .collect::<Vec<_>>()
-        .join("\n\n");
+    let values: Vec<Value> = blocks.iter().map(|block| block.value()).collect();
+    // Inside one text block the plain flavor stays bare text; whole blocks read as Markdown.
+    let text = if open == 1 && blocks.len() == 1 && blocks[0].is_textblock() {
+        plain_block(&blocks[0])
+    } else {
+        super::rich_text::markdown(&values)
+    };
+    let html = super::rich_text::html(&values);
     let metadata = json!({
         "anarlog-native-slice": 1,
         "openStart": open, "openEnd": open, "source": source,
-        "content": blocks.iter().map(|block| block.value()).collect::<Vec<_>>(),
+        "content": values,
     })
     .to_string();
-    Ok(CopyPayload { text, metadata })
+    Ok(CopyPayload {
+        text,
+        metadata,
+        html,
+    })
 }
 
 /// A paste into `destination`: tasks copied from another document get identities of their

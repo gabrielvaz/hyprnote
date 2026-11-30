@@ -2,17 +2,22 @@
 //! requests, and shipping's floating bar window (`meeting-float/host.tsx`), shown while a
 //! meeting is actively listening.
 
+use std::{cell::RefCell, rc::Rc};
+
 use desktop_runtime::{Result, ServiceError, SessionId};
 use gpui::{
     App, AppContext, Bounds, DisplayId, Entity, Pixels, Point, Subscription,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, point,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
 use tokio::sync::oneshot;
 
 use super::MeetingServices;
-use super::companion::{self, CompanionDeps, CompanionEvent, MeetingCompanion, Panel};
+use super::companion::{
+    CompanionDeps, CompanionEvent, MeetingCompanion, Panel, PillMetrics, PillPlacement,
+};
 use super::live::{LiveState, SessionMode};
 use super::playback;
+use crate::shipping_store::{MEETING_COMPANION_PLACEMENT, ShippingStore, UNLOCKED};
 
 type Reply = oneshot::Receiver<Result<()>>;
 
@@ -44,6 +49,11 @@ pub struct MeetingHost {
     recording: Option<SessionId>,
     floating: Option<(WindowHandle<MeetingCompanion>, Subscription)>,
     saved_floating: Option<SavedFloating>,
+    /// Unlocked fork: where the companion's pill was last dragged to, kept in `store.json`
+    /// (memory only in a sandbox profile, which has no shipping store).
+    placement: Rc<RefCell<Option<PillPlacement>>>,
+    /// The `floating_bar_size` setting's pill.
+    metrics: PillMetrics,
 }
 
 impl MeetingHost {
@@ -53,6 +63,8 @@ impl MeetingHost {
             recording: None,
             floating: None,
             saved_floating: None,
+            placement: Rc::new(RefCell::new(load_placement(cx))),
+            metrics: PillMetrics::default(),
         }
     }
 
@@ -146,6 +158,15 @@ impl MeetingHost {
         }
     }
 
+    /// Unlocked fork: the `floating_bar_size` setting; an open companion resizes in place.
+    pub fn set_pill_metrics(&mut self, metrics: PillMetrics, cx: &mut App) {
+        if self.metrics == metrics {
+            return;
+        }
+        self.metrics = metrics;
+        self.update_companion(cx, |companion, cx| companion.set_metrics(metrics, cx));
+    }
+
     /// Unlocked fork: updates the open meeting companion, if any.
     pub fn update_companion(
         &self,
@@ -190,7 +211,8 @@ impl MeetingHost {
                     .take()
                     .filter(|saved| saved.session == live.session);
                 let panel = saved.as_ref().and_then(|saved| saved.panel);
-                let size = companion::pill_slot();
+                let metrics = self.metrics;
+                let size = metrics.pill_slot();
                 let saved_placement = saved.filter(|saved| {
                     saved
                         .display_id
@@ -199,22 +221,35 @@ impl MeetingHost {
                 let (bounds, display_id) = match saved_placement {
                     Some(saved) => (Bounds::new(saved.origin, size), saved.display_id),
                     None => {
-                        let primary = cx.primary_display();
-                        let bounds = match &primary {
-                            // Docked at the right edge of the visible screen, centered.
-                            Some(display) => {
-                                let visible = display.visible_bounds();
+                        // Where the pill was last dragged to, on that screen; docked at the
+                        // primary screen's right edge, centered, when there is none or its
+                        // screen is gone.
+                        let remembered = self.placement.borrow().clone();
+                        let placed = remembered.and_then(|placement| match &placement.display {
+                            Some(uuid) => cx
+                                .displays()
+                                .into_iter()
+                                .find(|display| {
+                                    display.uuid().ok().map(|id| id.to_string()).as_ref()
+                                        == Some(uuid)
+                                })
+                                .map(|display| (display, placement)),
+                            None => cx.primary_display().map(|display| (display, placement)),
+                        });
+                        let placed = placed.or_else(|| {
+                            cx.primary_display()
+                                .map(|display| (display, PillPlacement::right_center()))
+                        });
+                        match placed {
+                            Some((display, placement)) => (
                                 Bounds::new(
-                                    point(
-                                        visible.right() - size.width,
-                                        visible.center().y - size.height / 2.,
-                                    ),
+                                    placement.origin_in(metrics, display.visible_bounds()),
                                     size,
-                                )
-                            }
-                            None => Bounds::centered(None, size, cx),
-                        };
-                        (bounds, primary.map(|display| display.id()))
+                                ),
+                                Some(display.id()),
+                            ),
+                            None => (Bounds::centered(None, size, cx), None),
+                        }
                     }
                 };
                 let options = WindowOptions {
@@ -236,13 +271,15 @@ impl MeetingHost {
                 };
                 let state = self.live.clone();
                 let services = services.clone();
+                let placement = self.placement.clone();
                 let mut subscription = None;
                 let handle = cx
                     .open_window(options, |window, cx| {
                         crate::platform::windows::configure_floating_panel(window);
                         let native = crate::platform::windows::frame_window(window);
                         let on_event = deps.as_ref().map(|deps| deps.on_event.clone());
-                        let bar = cx.new(|cx| MeetingCompanion::new(state, deps, native, cx));
+                        let bar =
+                            cx.new(|cx| MeetingCompanion::new(state, deps, native, metrics, cx));
                         if panel.is_some() {
                             bar.update(cx, |bar, cx| bar.set_panel(panel, cx));
                         }
@@ -256,6 +293,9 @@ impl MeetingHost {
                                         }
                                     })
                                     .detach();
+                            }
+                            CompanionEvent::Moved(moved) => {
+                                remember_placement(&placement, moved.clone(), cx);
                             }
                             event => {
                                 if let Some(on_event) = &on_event {
@@ -298,5 +338,35 @@ impl MeetingHost {
             _ => {}
         }
         Ok(())
+    }
+}
+
+/// Blocks on the file system: a small read of `store.json` while the app starts.
+fn load_placement(cx: &App) -> Option<PillPlacement> {
+    let store = ShippingStore::get(cx)?;
+    match store.get(UNLOCKED, MEETING_COMPANION_PLACEMENT) {
+        Ok(value) => value.as_ref().and_then(PillPlacement::from_json),
+        Err(error) => {
+            tracing::warn!(%error, "failed to load the meeting companion's position");
+            None
+        }
+    }
+}
+
+fn remember_placement(
+    cell: &Rc<RefCell<Option<PillPlacement>>>,
+    placement: PillPlacement,
+    cx: &mut App,
+) {
+    let value = placement.to_json();
+    *cell.borrow_mut() = Some(placement);
+    if let Some(store) = ShippingStore::get(cx) {
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(error) = store.set(UNLOCKED, MEETING_COMPANION_PLACEMENT, value) {
+                    tracing::warn!(%error, "failed to save the meeting companion's position");
+                }
+            })
+            .detach();
     }
 }

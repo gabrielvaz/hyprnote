@@ -244,6 +244,7 @@ impl ApplicationView {
             }
         };
         crate::product::settings::apply_stored_preferences(&runtime, cx);
+        crate::workspace::contacts::me::install(&runtime, cx);
         let pins_runtime = runtime.clone();
         let pins_store = shipping_store.clone();
         cx.spawn(async move |this, cx| {
@@ -1288,9 +1289,15 @@ impl ApplicationView {
                 "The interrupted recording in “{title}” could not be recovered"
             ))
             .id(format!("capture-recovery-{}", session.0))
-            .description(format!(
-                "{error} Anarlog retries at the next launch, or you can discard its unrecovered audio."
-            ))
+            .description(if retained {
+                format!(
+                    "{error} Anarlog retries at the next launch. Discard drops only the leftover pieces; the full recording stays in the note, where Regenerate transcript can transcribe it again."
+                )
+            } else {
+                format!(
+                    "{error} Anarlog retries at the next launch, or you can discard its unrecovered audio."
+                )
+            })
             .sticky()
             .action("Discard", move |_, cx| {
                 let work = runtime.clone();
@@ -1527,6 +1534,8 @@ impl ApplicationView {
                 || (active_session.is_some()
                     && active_session == self.floating_pinned_session.as_ref()));
         let deps = self.companion_deps(cx);
+        let metrics = self.notifications.floating_bar_metrics();
+        self.meeting_host.set_pill_metrics(metrics, cx);
         if let Err(error) =
             self.meeting_host
                 .sync_floating(enabled, self.services.as_ref(), Some(deps), cx)

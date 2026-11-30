@@ -44,6 +44,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("Building03Icon", include_bytes!("icons/Building03Icon.svg")),
     ("Calendar04Icon", include_bytes!("icons/Calendar04Icon.svg")),
     ("CheckIcon", include_bytes!("icons/CheckIcon.svg")),
+    ("Clock01Icon", include_bytes!("icons/Clock01Icon.svg")),
     ("CodeIcon", include_bytes!("icons/CodeIcon.svg")),
     (
         "FileDownloadIcon",

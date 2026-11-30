@@ -35,7 +35,7 @@ pub struct Clock {
 
 impl Clock {
     /// date-fns `MMM d, yyyy` plus shipping's `useTimeFormat`.
-    fn format(&self, at: DateTime<Utc>, date: bool) -> String {
+    pub(super) fn format(&self, at: DateTime<Utc>, date: bool) -> String {
         let time = if self.use_24_hour_time {
             "%H:%M"
         } else {
@@ -52,7 +52,7 @@ impl Clock {
         }
     }
 
-    fn day(&self, at: DateTime<Utc>) -> chrono::NaiveDate {
+    pub(super) fn day(&self, at: DateTime<Utc>) -> chrono::NaiveDate {
         match self.timezone {
             Some(zone) => at.with_timezone(&zone).date_naive(),
             None => at.with_timezone(&Local).date_naive(),
@@ -1206,8 +1206,7 @@ impl Render for MeetingInfo {
             .id("meeting-info")
             .max_h(window.viewport_size().height * 0.8)
             .overflow_y_scroll()
-            .border_1()
-            .border_color(colors.app_floating_border)
+            // Unlocked fork: the submenu's popover surface draws the border and corners.
             .bg(colors.app_floating_panel)
             .text_color(colors.popover_foreground)
             .child(

@@ -1,11 +1,14 @@
 //! Unlocked fork: the meeting companion. While a meeting records, the floating bar becomes a
-//! narrow pill docked at the screen's right edge with three buttons (open the note, the live
-//! transcript, the meeting's snapshots) and a stop control. The transcript and snapshots open
-//! as a dark card to the pill's left; one card at a time.
+//! narrow pill (first shown at the screen's right edge) with three buttons (open the note, the
+//! live transcript, the meeting's snapshots) and a stop control. The transcript and snapshots
+//! open as a dark card beside the pill, to its left when there is room and otherwise to its
+//! right; one card at a time.
 //!
 //! The pill and its card share one transparent window. On macOS the window is moved and
 //! resized through its native frame so the pill keeps its place on screen while the card
-//! grows to the left, and dragging the pill only moves it up and down the edge.
+//! opens and closes. The pill drags freely across every screen, stays inside the visible area
+//! of the screen it is on, snaps to a side edge when released close to one, and the host
+//! remembers where it was left.
 // The companion is the fork's own design: a capsule pill and 16px-radius cards.
 #![allow(clippy::disallowed_methods)]
 
@@ -30,20 +33,17 @@ use serde_json::{Value, json};
 use super::floating::{Bubble, bubbles, icon, shows_expand, stored_bubbles};
 use super::live::{CaptureMode, LiveMeeting, LiveState, SessionMode};
 use super::schedule::records::{self, ScreenRecord};
-use super::widgets::dancing_bars;
+use super::widgets::dancing_bars_scaled;
 use crate::editor::AttachmentService;
 use crate::platform::windows::{Frame, FrameWindow};
 use crate::ui::{a11y::Accessible, scroll::BottomAnchor};
 
 /// Room around the pill and the card for their shadows.
 pub const INSET: f32 = 10.;
-pub const PILL_WIDTH: f32 = 56.;
-const BUTTON: f32 = 40.;
-const PILL_PADDING: f32 = 8.;
-const BUTTON_GAP: f32 = 6.;
-const STOP_SIZE: f32 = 28.;
 const PANEL_GAP: f32 = 8.;
 const DRAG_THRESHOLD: f32 = 3.;
+/// A pill released this close to a screen's left or right edge snaps to it.
+const SNAP_DISTANCE: f32 = 24.;
 
 const PILL_BG: u32 = 0x2c2c2e;
 const CARD_BG: u32 = 0x1c1c1e;
@@ -67,14 +67,82 @@ const EMPTY_PADDING: f32 = 24.;
 pub const SCREEN_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
 
-/// The pill's height: three buttons, a divider and the stop control.
-pub const fn pill_height() -> f32 {
-    PILL_PADDING * 2. + BUTTON * 3. + BUTTON_GAP * 2. + BUTTON_GAP * 2. + 1. + STOP_SIZE
+/// The pill's geometry: the `floating_bar_size` setting's "default" or "compact" pill. The
+/// cards keep their size either way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PillMetrics {
+    pub width: f32,
+    pub button: f32,
+    pub button_radius: f32,
+    pub padding: f32,
+    pub button_gap: f32,
+    pub stop_size: f32,
+    /// The stop control's red square.
+    pub stop_mark: f32,
+    pub divider: f32,
+    /// Icons (and the level bars) relative to the default pill's.
+    pub icon_scale: f32,
 }
 
-/// The pill's window when no card is open.
-pub fn pill_slot() -> Size<Pixels> {
-    size(px(PILL_WIDTH + INSET * 2.), px(pill_height() + INSET * 2.))
+impl Default for PillMetrics {
+    fn default() -> Self {
+        Self {
+            width: 56.,
+            button: 40.,
+            button_radius: 12.,
+            padding: 8.,
+            button_gap: 6.,
+            stop_size: 28.,
+            stop_mark: 10.,
+            divider: 24.,
+            icon_scale: 1.,
+        }
+    }
+}
+
+impl PillMetrics {
+    pub fn compact() -> Self {
+        Self {
+            width: 40.,
+            button: 30.,
+            button_radius: 9.,
+            padding: 5.,
+            button_gap: 4.,
+            stop_size: 22.,
+            stop_mark: 8.,
+            divider: 18.,
+            icon_scale: 0.7,
+        }
+    }
+
+    /// The `floating_bar_size` setting's value; anything unknown is the default pill.
+    pub fn for_setting(value: &str) -> Self {
+        match value {
+            "compact" => Self::compact(),
+            _ => Self::default(),
+        }
+    }
+
+    /// The pill's height: three buttons, a divider and the stop control.
+    pub fn pill_height(&self) -> f32 {
+        self.padding * 2.
+            + self.button * 3.
+            + self.button_gap * 2.
+            + self.button_gap * 2.
+            + 1.
+            + self.stop_size
+    }
+
+    /// The pill's slot: the pill plus room for its shadow.
+    fn slot(&self) -> (f32, f32) {
+        (self.width + INSET * 2., self.pill_height() + INSET * 2.)
+    }
+
+    /// The pill's window when no card is open.
+    pub fn pill_slot(&self) -> Size<Pixels> {
+        let (width, height) = self.slot();
+        size(px(width), px(height))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +174,89 @@ pub enum CompanionEvent {
     OpenMeetingSettings,
     /// The snapshots or transcript card opened: the host answers with `set_snapshot_status`.
     RefreshSnapshots(SessionId),
+    /// The pill was dragged somewhere new; the host remembers it across restarts.
+    Moved(PillPlacement),
+}
+
+/// Where the pill sits on a screen, as fractions of the room its slot has inside that screen's
+/// visible area (`x` 0 is the left edge, `y` 0 the top), so it lands in the same place after
+/// a restart, on a resized screen, or on the primary screen when its own one is gone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PillPlacement {
+    /// The screen's `uuid`, when the platform has one.
+    pub display: Option<String>,
+    pub x: f32,
+    pub y: f32,
+}
+
+impl PillPlacement {
+    /// Docked at the right edge, vertically centered: where the pill starts.
+    pub fn right_center() -> Self {
+        Self {
+            display: None,
+            x: 1.,
+            y: 0.5,
+        }
+    }
+
+    /// The placement of a pill slot at `left`/`top` (AppKit coordinates, y up) in `visible`.
+    pub fn of(
+        metrics: PillMetrics,
+        left: f32,
+        top: f32,
+        visible: Frame,
+        display: Option<String>,
+    ) -> Self {
+        let (width, height) = metrics.slot();
+        let fraction = |offset: f32, room: f32| {
+            if room > 0. {
+                (offset / room).clamp(0., 1.)
+            } else {
+                0.
+            }
+        };
+        Self {
+            display,
+            x: fraction(left - visible.x, visible.width - width),
+            y: fraction(visible.y + visible.height - top, visible.height - height),
+        }
+    }
+
+    /// The pill window's top-left corner in a display's visible bounds (GPUI coordinates, y
+    /// down), always inside them.
+    pub fn origin_in(
+        &self,
+        metrics: PillMetrics,
+        visible: gpui::Bounds<Pixels>,
+    ) -> gpui::Point<Pixels> {
+        let slot = metrics.pill_slot();
+        let room_x = f32::from(visible.size.width - slot.width).max(0.);
+        let room_y = f32::from(visible.size.height - slot.height).max(0.);
+        visible.origin
+            + point(
+                px(room_x * self.x.clamp(0., 1.)),
+                px(room_y * self.y.clamp(0., 1.)),
+            )
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({ "display": self.display, "x": self.x, "y": self.y })
+    }
+
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let fraction = |key: &str| {
+            value[key]
+                .as_f64()
+                .map(|v| v as f32)
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0., 1.))
+        };
+        Some(Self {
+            display: value["display"].as_str().map(str::to_owned),
+            x: fraction("x")?,
+            y: fraction("y")?,
+        })
+    }
 }
 
 /// What the snapshots card shows about capture, filled in by the application.
@@ -132,49 +283,176 @@ pub struct CompanionDeps {
     pub on_event: EventHandler,
 }
 
-/// The window frame (AppKit coordinates, y up) for a pill whose slot top sits at `pill_top`,
-/// plus where the pill and the card sit inside it, measured down from the window's top.
+/// Which side of the pill its card opens on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardSide {
+    Left,
+    Right,
+}
+
+/// The window frame (AppKit coordinates, y up) for a pill whose slot's top-left corner sits at
+/// `pill_left`/`pill_top`, plus where the pill and the card sit inside it, measured from the
+/// window's top-left corner.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
     pub frame: Frame,
+    /// The pill slot's left edge and top on screen, kept inside the visible area.
+    pub pill_left: f32,
     pub pill_top: f32,
-    pub pill_offset: f32,
-    pub panel_offset: f32,
+    pub pill_offset: (f32, f32),
+    pub panel_offset: (f32, f32),
+    pub card_side: Option<CardSide>,
 }
 
-pub fn layout(pill_top: f32, panel: Option<(f32, f32)>, visible: Frame) -> Layout {
-    let pill = pill_height() + INSET * 2.;
-    let screen_top = visible.y + visible.height;
-    let top = pill_top.min(screen_top).max(visible.y + pill);
-    let (width, window_top, window_bottom, panel_top) = match panel {
-        None => (PILL_WIDTH + INSET * 2., top, top - pill, top),
-        Some((width, height)) => {
-            let card = height + INSET * 2.;
-            let card_top = top.min(screen_top).max(visible.y + card);
-            (
-                width + PANEL_GAP + PILL_WIDTH + INSET * 2.,
-                top.max(card_top),
-                (top - pill).min(card_top - card),
-                card_top,
-            )
-        }
+/// The visible area the pill belongs to: the screen holding its slot's center, else the
+/// nearest one.
+pub fn screen_for(
+    metrics: PillMetrics,
+    pill_left: f32,
+    pill_top: f32,
+    screens: &[Frame],
+) -> Option<Frame> {
+    let (width, height) = metrics.slot();
+    let (cx, cy) = (pill_left + width / 2., pill_top - height / 2.);
+    let distance = |screen: &Frame| {
+        let dx = (screen.x - cx).max(cx - (screen.x + screen.width)).max(0.);
+        let dy = (screen.y - cy).max(cy - (screen.y + screen.height)).max(0.);
+        dx * dx + dy * dy
+    };
+    screens
+        .iter()
+        .copied()
+        .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+}
+
+/// Keeps the pill's slot inside `visible`.
+pub fn clamp_pill(
+    metrics: PillMetrics,
+    pill_left: f32,
+    pill_top: f32,
+    visible: Frame,
+) -> (f32, f32) {
+    let (width, height) = metrics.slot();
+    (
+        pill_left
+            .min(visible.x + visible.width - width)
+            .max(visible.x),
+        pill_top
+            .min(visible.y + visible.height)
+            .max(visible.y + height),
+    )
+}
+
+/// The card opens to the pill's left when it fits there, otherwise to its right; when it fits
+/// on neither side, on the roomier one.
+pub fn card_side(
+    metrics: PillMetrics,
+    pill_left: f32,
+    card_width: f32,
+    visible: Frame,
+) -> CardSide {
+    let (width, _) = metrics.slot();
+    let needed = card_width + PANEL_GAP;
+    let left = pill_left - visible.x;
+    let right = visible.x + visible.width - (pill_left + width);
+    if left >= needed {
+        CardSide::Left
+    } else if right >= needed || right > left {
+        CardSide::Right
+    } else {
+        CardSide::Left
+    }
+}
+
+/// A pill released within `SNAP_DISTANCE` of the screen's left or right edge docks there.
+pub fn snap(metrics: PillMetrics, pill_left: f32, visible: Frame) -> f32 {
+    let (width, _) = metrics.slot();
+    let right = visible.x + visible.width - width;
+    if pill_left - visible.x <= SNAP_DISTANCE {
+        visible.x
+    } else if right - pill_left <= SNAP_DISTANCE {
+        right
+    } else {
+        pill_left
+    }
+}
+
+/// Where a pill slot at `left`/`top` sized for `from` goes when the pill becomes `to`: a pill
+/// docked at a side edge stays docked there, otherwise its center stays put; inside `visible`.
+pub fn resize_anchor(
+    from: PillMetrics,
+    to: PillMetrics,
+    left: f32,
+    top: f32,
+    visible: Frame,
+) -> (f32, f32) {
+    let (old_width, old_height) = from.slot();
+    let (new_width, new_height) = to.slot();
+    let right_edge = visible.x + visible.width;
+    let left = if left <= visible.x {
+        visible.x
+    } else if left + old_width >= right_edge {
+        right_edge - new_width
+    } else {
+        left + (old_width - new_width) / 2.
+    };
+    let top = top - (old_height - new_height) / 2.;
+    clamp_pill(to, left, top, visible)
+}
+
+pub fn layout(
+    metrics: PillMetrics,
+    pill_left: f32,
+    pill_top: f32,
+    panel: Option<(f32, f32)>,
+    visible: Frame,
+) -> Layout {
+    let (slot_width, slot_height) = metrics.slot();
+    let (left, top) = clamp_pill(metrics, pill_left, pill_top, visible);
+    let Some((width, height)) = panel else {
+        return Layout {
+            frame: Frame {
+                x: left,
+                y: top - slot_height,
+                width: slot_width,
+                height: slot_height,
+            },
+            pill_left: left,
+            pill_top: top,
+            pill_offset: (0., 0.),
+            panel_offset: (0., 0.),
+            card_side: None,
+        };
+    };
+    let side = card_side(metrics, left, width, visible);
+    let card = height + INSET * 2.;
+    let card_top = top.min(visible.y + visible.height).max(visible.y + card);
+    let window_top = top.max(card_top);
+    let window_bottom = (top - slot_height).min(card_top - card);
+    // The card's slot (the card plus its outer shadow room) on screen.
+    let (window_left, card_slot_left) = match side {
+        CardSide::Left => (left - width - PANEL_GAP, left - width - PANEL_GAP),
+        CardSide::Right => (left, left + metrics.width + PANEL_GAP),
     };
     Layout {
         frame: Frame {
-            x: visible.x + visible.width - width,
+            x: window_left,
             y: window_bottom,
-            width,
+            width: width + PANEL_GAP + slot_width,
             height: window_top - window_bottom,
         },
+        pill_left: left,
         pill_top: top,
-        pill_offset: window_top - top,
-        panel_offset: window_top - panel_top,
+        pill_offset: (left - window_left, window_top - top),
+        panel_offset: (card_slot_left - window_left, window_top - card_top),
+        card_side: Some(side),
     }
 }
 
 struct Drag {
-    press_y: f32,
-    start_top: f32,
+    /// The pointer at the press, in AppKit coordinates (y up).
+    press: (f32, f32),
+    start: (f32, f32),
     moved: bool,
 }
 
@@ -204,9 +482,11 @@ pub struct MeetingCompanion {
     taking: bool,
     snapshot_message: Option<SharedString>,
     native: Option<Rc<dyn FrameWindow>>,
-    pill_top: Option<f32>,
-    pill_offset: f32,
-    panel_offset: f32,
+    metrics: PillMetrics,
+    /// The pill slot's top-left corner on screen (AppKit coordinates).
+    pill: Option<(f32, f32)>,
+    pill_offset: (f32, f32),
+    panel_offset: (f32, f32),
     drag: Option<Drag>,
     just_dragged: bool,
     _observe: Subscription,
@@ -219,6 +499,7 @@ impl MeetingCompanion {
         live: Entity<LiveState>,
         deps: Option<CompanionDeps>,
         native: Option<Box<dyn FrameWindow>>,
+        metrics: PillMetrics,
         cx: &mut Context<Self>,
     ) -> Self {
         let observe = cx.observe(&live, |this, _, cx| this.refresh(cx));
@@ -238,9 +519,10 @@ impl MeetingCompanion {
             taking: false,
             snapshot_message: None,
             native: native.map(Rc::from),
-            pill_top: None,
-            pill_offset: 0.,
-            panel_offset: 0.,
+            metrics,
+            pill: None,
+            pill_offset: (0., 0.),
+            panel_offset: (0., 0.),
             drag: None,
             just_dragged: false,
             _observe: observe,
@@ -292,10 +574,30 @@ impl MeetingCompanion {
         self.set_panel(next, cx);
     }
 
+    /// Resizes the pill to `metrics` while it is shown, keeping it where it is on screen.
+    pub fn set_metrics(&mut self, metrics: PillMetrics, cx: &mut Context<Self>) {
+        if self.metrics == metrics {
+            return;
+        }
+        if let Some(native) = self.native.clone()
+            && let Some(((left, top), visible)) = self.pill_on_screen(native.as_ref())
+        {
+            self.pill = Some(resize_anchor(self.metrics, metrics, left, top, visible));
+        }
+        self.metrics = metrics;
+        self.relayout(cx);
+    }
+
     /// The pill's top-left corner inside the window, for the host to remember.
     pub fn pill_origin_in_window(&self, window: &Window) -> gpui::Point<Pixels> {
-        let width = window.viewport_size().width;
-        point(width - pill_slot().width, px(self.pill_offset))
+        if self.native.is_none() {
+            let width = window.viewport_size().width;
+            return point(
+                width - self.metrics.pill_slot().width,
+                px(self.pill_offset.1),
+            );
+        }
+        point(px(self.pill_offset.0), px(self.pill_offset.1))
     }
 
     pub fn set_snapshot_status(&mut self, status: SnapshotStatus, cx: &mut Context<Self>) {
@@ -474,17 +776,42 @@ impl MeetingCompanion {
         }
     }
 
+    /// The pill slot's top-left corner on screen and the visible area it belongs to.
+    fn pill_on_screen(&self, native: &dyn FrameWindow) -> Option<((f32, f32), Frame)> {
+        let pill = match self.pill {
+            Some(pill) => pill,
+            None => {
+                let frame = native.frame().ok()?;
+                (
+                    frame.x + self.pill_offset.0,
+                    frame.y + frame.height - self.pill_offset.1,
+                )
+            }
+        };
+        let screens = native
+            .screens()
+            .ok()
+            .filter(|screens| !screens.is_empty())
+            .or_else(|| native.visible_frame().ok().map(|frame| vec![frame]))?;
+        let visible = screen_for(self.metrics, pill.0, pill.1, &screens)?;
+        Some((pill, visible))
+    }
+
     /// Moves the native window to the current layout, outside this update: AppKit reports
     /// frame changes synchronously and GPUI drops them while the app is borrowed.
     fn relayout(&mut self, cx: &mut Context<Self>) {
         if let Some(native) = self.native.clone()
-            && let (Ok(frame), Ok(visible)) = (native.frame(), native.visible_frame())
+            && let Ok(frame) = native.frame()
+            && let Some(((left, top), visible)) = self.pill_on_screen(native.as_ref())
         {
-            let top = self
-                .pill_top
-                .unwrap_or(frame.y + frame.height - self.pill_offset);
-            let next = layout(top, self.panel.map(Panel::size), visible);
-            self.pill_top = Some(next.pill_top);
+            let next = layout(
+                self.metrics,
+                left,
+                top,
+                self.panel.map(Panel::size),
+                visible,
+            );
+            self.pill = Some((next.pill_left, next.pill_top));
             self.pill_offset = next.pill_offset;
             self.panel_offset = next.panel_offset;
             if next.frame != frame {
@@ -495,6 +822,18 @@ impl MeetingCompanion {
         cx.notify();
     }
 
+    /// The pointer in AppKit coordinates (y up): the platform's own reading, else derived
+    /// from the window frame and the event's position in the window.
+    fn pointer(native: &dyn FrameWindow, position: gpui::Point<Pixels>) -> Option<(f32, f32)> {
+        native.mouse_location().or_else(|| {
+            let frame = native.frame().ok()?;
+            Some((
+                frame.x + f32::from(position.x),
+                frame.y + frame.height - f32::from(position.y),
+            ))
+        })
+    }
+
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.just_dragged = false;
         let Some(native) = self.native.clone() else {
@@ -502,17 +841,16 @@ impl MeetingCompanion {
             window.start_window_move();
             return;
         };
-        let start_top = match self.pill_top {
-            Some(top) => top,
-            None => match native.frame() {
-                Ok(frame) => frame.y + frame.height - self.pill_offset,
-                Err(_) => return,
-            },
+        let Some((start, _)) = self.pill_on_screen(native.as_ref()) else {
+            return;
         };
-        self.pill_top = Some(start_top);
+        let Some(press) = Self::pointer(native.as_ref(), event.position) else {
+            return;
+        };
+        self.pill = Some(start);
         self.drag = Some(Drag {
-            press_y: f32::from(window.bounds().origin.y + event.position.y),
-            start_top,
+            press,
+            start,
             moved: false,
         });
         cx.notify();
@@ -520,27 +858,53 @@ impl MeetingCompanion {
 
     fn drag_to(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.pressed_button != Some(MouseButton::Left) {
-            self.release(cx);
+            self.release(window, cx);
             return;
         }
+        let Some(native) = self.native.clone() else {
+            return;
+        };
+        let Some(pointer) = Self::pointer(native.as_ref(), event.position) else {
+            return;
+        };
         let Some(drag) = self.drag.as_mut() else {
             return;
         };
-        // Screen y grows downward here; AppKit's grows upward.
-        let delta = f32::from(window.bounds().origin.y + event.position.y) - drag.press_y;
-        if !drag.moved && delta.abs() < DRAG_THRESHOLD {
+        let (dx, dy) = (pointer.0 - drag.press.0, pointer.1 - drag.press.1);
+        if !drag.moved && dx.hypot(dy) < DRAG_THRESHOLD {
             return;
         }
         drag.moved = true;
-        self.pill_top = Some(drag.start_top - delta);
+        self.pill = Some((drag.start.0 + dx, drag.start.1 + dy));
         self.relayout(cx);
     }
 
-    fn release(&mut self, cx: &mut Context<Self>) {
-        if let Some(drag) = self.drag.take() {
-            self.just_dragged = drag.moved;
-            cx.notify();
+    fn release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        self.just_dragged = drag.moved;
+        if drag.moved
+            && let Some(native) = self.native.clone()
+            && let Some(((left, top), visible)) = self.pill_on_screen(native.as_ref())
+        {
+            let (left, top) = clamp_pill(self.metrics, left, top, visible);
+            let left = snap(self.metrics, left, visible);
+            self.pill = Some((left, top));
+            self.relayout(cx);
+            let display = window
+                .display(cx)
+                .and_then(|display| display.uuid().ok())
+                .map(|uuid| uuid.to_string());
+            cx.emit(CompanionEvent::Moved(PillPlacement::of(
+                self.metrics,
+                left,
+                top,
+                visible,
+                display,
+            )));
         }
+        cx.notify();
     }
 
     /// A press that ended a drag is not a click.
@@ -553,18 +917,19 @@ impl MeetingCompanion {
     }
 
     fn pill(&self, live: &LiveMeeting, cx: &mut Context<Self>) -> impl IntoElement {
+        let metrics = self.metrics;
         let green: Hsla = rgb(GREEN).into();
         let active = |panel: Panel| self.panel == Some(panel);
         let button = |id: &'static str, label: &'static str, on: bool| {
             div()
                 .id(id)
                 .a11y_button(label)
-                .size(px(BUTTON))
+                .size(px(metrics.button))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(12.))
+                .rounded(px(metrics.button_radius))
                 .cursor_pointer()
                 .when(on, |button| button.bg(gpui::white().opacity(0.14)))
                 .when(!on, |button| {
@@ -580,14 +945,14 @@ impl MeetingCompanion {
         div()
             .id("companion-pill")
             .a11y_group(gpui::Role::Toolbar, "Meeting")
-            .w(px(PILL_WIDTH))
-            .h(px(pill_height()))
+            .w(px(metrics.width))
+            .h(px(metrics.pill_height()))
             .flex()
             .flex_col()
             .items_center()
-            .py(px(PILL_PADDING))
-            .gap(px(BUTTON_GAP))
-            .rounded(px(PILL_WIDTH / 2.))
+            .py(px(metrics.padding))
+            .gap(px(metrics.button_gap))
+            .rounded(px(metrics.width / 2.))
             .bg(rgb(PILL_BG))
             .border_1()
             .border_color(gpui::white().opacity(0.12))
@@ -602,7 +967,7 @@ impl MeetingCompanion {
                 button("companion-open-note", "Open meeting note", false)
                     .child(icon(
                         "meeting/AnarlogMarkIcon.svg",
-                        22.,
+                        22. * metrics.icon_scale,
                         gpui::white().opacity(0.92),
                     ))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -620,7 +985,12 @@ impl MeetingCompanion {
                     active(Panel::Transcript),
                 )
                 .aria_expanded(active(Panel::Transcript))
-                .child(dancing_bars("companion-level", level, green))
+                .child(dancing_bars_scaled(
+                    "companion-level",
+                    level,
+                    green,
+                    metrics.icon_scale,
+                ))
                 .on_click(cx.listener(|this, _, _, cx| {
                     if this.clicked() {
                         this.toggle(Panel::Transcript, cx);
@@ -630,19 +1000,28 @@ impl MeetingCompanion {
             .child(
                 button("companion-snapshots", "Snapshots", active(Panel::Snapshots))
                     .aria_expanded(active(Panel::Snapshots))
-                    .child(icon("meeting/SnapshotFrameIcon.svg", 20., green))
+                    .child(icon(
+                        "meeting/SnapshotFrameIcon.svg",
+                        20. * metrics.icon_scale,
+                        green,
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.clicked() {
                             this.toggle(Panel::Snapshots, cx);
                         }
                     })),
             )
-            .child(div().w(px(24.)).h(px(1.)).bg(gpui::white().opacity(0.12)))
+            .child(
+                div()
+                    .w(px(metrics.divider))
+                    .h(px(1.))
+                    .bg(gpui::white().opacity(0.12)),
+            )
             .child(
                 div()
                     .id("companion-stop")
                     .a11y_button("Stop recording")
-                    .size(px(STOP_SIZE))
+                    .size(px(metrics.stop_size))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -652,7 +1031,12 @@ impl MeetingCompanion {
                         stop.bg(stop_red.opacity(0.22))
                     })
                     .hover(|style| style.bg(stop_red.opacity(0.22)))
-                    .child(div().size(px(10.)).rounded(px(2.)).bg(stop_red))
+                    .child(
+                        div()
+                            .size(px(metrics.stop_mark))
+                            .rounded(px(2.))
+                            .bg(stop_red),
+                    )
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.clicked() {
                             this.toggle(Panel::ConfirmStop, cx);
@@ -1289,11 +1673,12 @@ impl Render for MeetingCompanion {
         };
         // Without a native frame (other platforms) the window only grows to fit the card.
         if self.native.is_none() {
+            let metrics = self.metrics;
             let wanted = match self.panel.map(Panel::size) {
-                None => pill_slot(),
+                None => metrics.pill_slot(),
                 Some((width, height)) => size(
-                    px(width + PANEL_GAP + PILL_WIDTH + INSET * 2.),
-                    px(height.max(pill_height()) + INSET * 2.),
+                    px(width + PANEL_GAP + metrics.width + INSET * 2.),
+                    px(height.max(metrics.pill_height()) + INSET * 2.),
                 ),
             };
             if window.viewport_size() != wanted {
@@ -1307,6 +1692,15 @@ impl Render for MeetingCompanion {
         });
         let dragging = self.drag.is_some();
         let entity = cx.entity();
+        // Without a native frame the pill stays at the window's right and the card grows left.
+        let (pill_x, panel_x) = if self.native.is_some() {
+            (self.pill_offset.0, self.panel_offset.0)
+        } else {
+            (
+                f32::from(window.viewport_size().width - self.metrics.pill_slot().width),
+                0.,
+            )
+        };
         div()
             .id("meeting-companion")
             .size_full()
@@ -1327,9 +1721,9 @@ impl Render for MeetingCompanion {
                                 },
                             );
                             let released = entity.clone();
-                            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                            window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
                                 if phase == DispatchPhase::Bubble {
-                                    released.update(cx, |this, cx| this.release(cx));
+                                    released.update(cx, |this, cx| this.release(window, cx));
                                 }
                             });
                         },
@@ -1341,15 +1735,15 @@ impl Render for MeetingCompanion {
             .children(card.map(|card| {
                 div()
                     .absolute()
-                    .top(px(self.panel_offset + INSET))
-                    .right(px(INSET + PILL_WIDTH + PANEL_GAP))
+                    .top(px(self.panel_offset.1 + INSET))
+                    .left(px(panel_x + INSET))
                     .child(card)
             }))
             .child(
                 div()
                     .absolute()
-                    .top(px(self.pill_offset + INSET))
-                    .right(px(INSET))
+                    .top(px(self.pill_offset.1 + INSET))
+                    .left(px(pill_x + INSET))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -1372,21 +1766,182 @@ mod tests {
         height: 900.,
     };
 
+    fn both() -> [PillMetrics; 2] {
+        [PillMetrics::default(), PillMetrics::compact()]
+    }
+
     #[test]
-    fn the_pill_docks_right_and_its_card_grows_left_inside_the_screen() {
-        let pill = pill_height() + INSET * 2.;
-        let docked = layout(600., None, SCREEN);
-        assert_eq!(docked.frame.x + docked.frame.width, 1440.);
-        assert_eq!(docked.frame.height, pill);
-        assert_eq!(docked.pill_offset, 0.);
-        // Near the bottom the card is pushed up while the pill stays put.
-        let low = layout(pill + 20., Some((360., 420.)), SCREEN);
-        assert_eq!(low.pill_top, pill + 20.);
-        assert_eq!(low.frame.y, 0.);
-        assert!(low.panel_offset == 0. && low.pill_offset > 0.);
-        assert_eq!(low.frame.width, 360. + PANEL_GAP + PILL_WIDTH + INSET * 2.);
-        // The pill cannot be dragged off screen.
-        assert_eq!(layout(5000., None, SCREEN).pill_top, 900.);
-        assert_eq!(layout(-50., None, SCREEN).pill_top, pill);
+    fn the_compact_pill_is_smaller_and_the_setting_picks_it() {
+        let regular = PillMetrics::default();
+        let compact = PillMetrics::compact();
+        assert_eq!((regular.width, regular.pill_height()), (56., 189.));
+        assert_eq!((compact.width, compact.pill_height()), (40., 139.));
+        assert_eq!(compact.button, 30.);
+        assert_eq!(
+            regular.pill_slot(),
+            size(px(56. + INSET * 2.), px(189. + INSET * 2.))
+        );
+        assert_eq!(PillMetrics::for_setting("compact"), compact);
+        assert_eq!(PillMetrics::for_setting("default"), regular);
+        assert_eq!(PillMetrics::for_setting(""), regular);
+    }
+
+    #[test]
+    fn the_card_opens_beside_the_pill_inside_the_screen_while_the_pill_stays_put() {
+        for metrics in both() {
+            let (slot_width, pill) = metrics.slot();
+            let right = SCREEN.width - slot_width;
+            let docked = layout(metrics, right, 600., None, SCREEN);
+            assert_eq!(docked.frame.x + docked.frame.width, 1440.);
+            assert_eq!(docked.frame.height, pill);
+            assert_eq!(docked.frame.width, slot_width);
+            assert_eq!(docked.pill_offset, (0., 0.));
+            // Near the bottom the card is pushed up while the pill stays put.
+            let low = layout(metrics, right, pill + 20., Some((360., 420.)), SCREEN);
+            assert_eq!((low.pill_left, low.pill_top), (right, pill + 20.));
+            assert_eq!(low.card_side, Some(CardSide::Left));
+            assert_eq!(low.frame.y, 0.);
+            assert!(low.panel_offset.1 == 0. && low.pill_offset.1 > 0.);
+            assert_eq!(low.frame.width, 360. + PANEL_GAP + slot_width);
+            assert_eq!(low.frame.x + low.pill_offset.0, right);
+            assert_eq!(low.panel_offset.0, 0.);
+            // The pill's slot is at the same place on screen with and without the card.
+            for panel in [None, Some((360., 420.)), Some((264., 150.))] {
+                for (left, top) in [(right, 600.), (0., 700.), (500., 300.)] {
+                    let at = layout(metrics, left, top, panel, SCREEN);
+                    assert_eq!(at.frame.x + at.pill_offset.0, left);
+                    assert_eq!(at.frame.y + at.frame.height - at.pill_offset.1, top);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_card_opens_left_when_it_fits_and_right_otherwise() {
+        let card = 360.;
+        for metrics in both() {
+            assert_eq!(card_side(metrics, 1000., card, SCREEN), CardSide::Left);
+            assert_eq!(
+                card_side(metrics, card + PANEL_GAP, card, SCREEN),
+                CardSide::Left
+            );
+            assert_eq!(
+                card_side(metrics, card + PANEL_GAP - 1., card, SCREEN),
+                CardSide::Right
+            );
+            assert_eq!(card_side(metrics, 0., card, SCREEN), CardSide::Right);
+            // On a screen too narrow for either side, the roomier side wins.
+            let narrow = Frame {
+                width: 500.,
+                ..SCREEN
+            };
+            assert_eq!(card_side(metrics, 300., card, narrow), CardSide::Left);
+            assert_eq!(card_side(metrics, 50., card, narrow), CardSide::Right);
+            // On the right the card starts past the pill; the window starts at the pill.
+            let at = layout(metrics, 0., 600., Some((card, 420.)), SCREEN);
+            assert_eq!(at.card_side, Some(CardSide::Right));
+            assert_eq!(at.frame.x, 0.);
+            assert_eq!(at.pill_offset.0, 0.);
+            assert_eq!(at.panel_offset.0, metrics.width + PANEL_GAP);
+            assert_eq!(
+                at.panel_offset.0 + INSET + card + INSET,
+                at.frame.width,
+                "the card's shadow room ends at the window's right edge"
+            );
+        }
+    }
+
+    #[test]
+    fn the_pill_is_clamped_to_its_screen() {
+        for metrics in both() {
+            let (slot_width, pill) = metrics.slot();
+            assert_eq!(
+                clamp_pill(metrics, 5000., 5000., SCREEN),
+                (1440. - slot_width, 900.)
+            );
+            assert_eq!(clamp_pill(metrics, -50., -50., SCREEN), (0., pill));
+            assert_eq!(clamp_pill(metrics, 300., 400., SCREEN), (300., 400.));
+            assert_eq!(layout(metrics, 5000., 5000., None, SCREEN).pill_top, 900.);
+            assert_eq!(layout(metrics, -50., -50., None, SCREEN).pill_top, pill);
+            // A second screen to the right with a different height and a menu-bar-free top.
+            let second = Frame {
+                x: 1440.,
+                y: -200.,
+                width: 1920.,
+                height: 1080.,
+            };
+            let screens = [SCREEN, second];
+            assert_eq!(screen_for(metrics, 100., 500., &screens), Some(SCREEN));
+            assert_eq!(screen_for(metrics, 2000., 500., &screens), Some(second));
+            // Off every screen, the nearest one holds it.
+            assert_eq!(screen_for(metrics, 9000., 500., &screens), Some(second));
+            assert_eq!(screen_for(metrics, -900., 500., &screens), Some(SCREEN));
+            let on_second = layout(metrics, 2000., -500., None, second);
+            assert_eq!(on_second.pill_top, -200. + pill);
+            assert_eq!(on_second.pill_left, 2000.);
+        }
+    }
+
+    #[test]
+    fn a_pill_released_near_a_side_edge_snaps_to_it() {
+        for metrics in both() {
+            let (slot_width, _) = metrics.slot();
+            let right = SCREEN.width - slot_width;
+            assert_eq!(snap(metrics, SNAP_DISTANCE, SCREEN), 0.);
+            assert_eq!(
+                snap(metrics, SNAP_DISTANCE + 1., SCREEN),
+                SNAP_DISTANCE + 1.
+            );
+            assert_eq!(snap(metrics, right - SNAP_DISTANCE, SCREEN), right);
+            assert_eq!(
+                snap(metrics, right - SNAP_DISTANCE - 1., SCREEN),
+                right - SNAP_DISTANCE - 1.
+            );
+        }
+    }
+
+    #[test]
+    fn resizing_keeps_the_pill_docked_or_centered_where_it_was() {
+        let regular = PillMetrics::default();
+        let compact = PillMetrics::compact();
+        let (regular_width, regular_height) = regular.slot();
+        let (compact_width, compact_height) = compact.slot();
+        // Docked right stays docked right; docked left stays docked left.
+        let right = SCREEN.width - regular_width;
+        let (left, top) = resize_anchor(regular, compact, right, 600., SCREEN);
+        assert_eq!(left, SCREEN.width - compact_width);
+        assert_eq!(top - compact_height / 2., 600. - regular_height / 2.);
+        assert_eq!(resize_anchor(regular, compact, 0., 600., SCREEN).0, 0.);
+        // Away from the edges the center stays put, both ways.
+        let (left, top) = resize_anchor(regular, compact, 500., 600., SCREEN);
+        assert_eq!(left + compact_width / 2., 500. + regular_width / 2.);
+        assert_eq!(top - compact_height / 2., 600. - regular_height / 2.);
+        assert_eq!(
+            resize_anchor(compact, regular, left, top, SCREEN),
+            (500., 600.)
+        );
+        // Growing at the top of the screen stays inside it.
+        let (_, top) = resize_anchor(compact, regular, 500., 900., SCREEN);
+        assert_eq!(top, 900.);
+    }
+
+    #[test]
+    fn placements_round_trip_and_stay_on_screen() {
+        for metrics in both() {
+            let (slot_width, pill) = metrics.slot();
+            let right = SCREEN.width - slot_width;
+            let docked = PillPlacement::of(metrics, right, (900. + pill) / 2., SCREEN, None);
+            assert_eq!(docked, PillPlacement::right_center());
+            let placed = PillPlacement::of(metrics, 400., 700., SCREEN, Some("screen".into()));
+            assert_eq!(PillPlacement::from_json(&placed.to_json()), Some(placed));
+            let visible = gpui::Bounds::new(point(px(0.), px(25.)), size(px(1440.), px(875.)));
+            let origin = PillPlacement::right_center().origin_in(metrics, visible);
+            assert_eq!(origin.x, px(1440. - slot_width));
+            assert_eq!(origin.y, px(25. + (875. - pill) / 2.));
+        }
+        let wild = json!({ "display": null, "x": 7.0, "y": -3.0 });
+        let clamped = PillPlacement::from_json(&wild).expect("fractions");
+        assert_eq!((clamped.x, clamped.y), (1., 0.));
+        assert_eq!(PillPlacement::from_json(&json!({ "x": 0.5 })), None);
     }
 }

@@ -16,8 +16,12 @@ use crate::ui::{
 };
 
 /// Shipping's `useOwnerUserId`: the local library's owner when nobody is signed in.
+/// Unlocked fork: the contact chosen as "me" comes first.
 const OWNER_SQL: &str = "SELECT user_id FROM (
-    SELECT owner_user_id AS user_id, updated_at, 0 AS source_priority FROM sessions
+    SELECT h.id AS user_id, '9999' AS updated_at, -1 AS source_priority FROM humans h
+      WHERE h.deleted_at IS NULL AND h.id = (SELECT json_extract(value_json, '$') FROM app_settings
+        WHERE id = 'self_contact_id' AND json_valid(value_json) AND json_type(value_json) = 'text')
+    UNION ALL SELECT owner_user_id AS user_id, updated_at, 0 AS source_priority FROM sessions
       WHERE owner_user_id <> '' AND deleted_at IS NULL
     UNION ALL SELECT id AS user_id, updated_at, 1 FROM humans
       WHERE id = owner_user_id AND id <> '' AND deleted_at IS NULL
@@ -253,6 +257,8 @@ impl ProfileCard {
             )
             .await
             .map_err(failure)?;
+            // Unlocked fork: "Your name" follows the self contact's name.
+            crate::workspace::contacts::me::mirror_name(&mut connection, &id, &name).await?;
             Ok(())
         });
         self.pending = Some(cx.spawn(async move |this, cx| {

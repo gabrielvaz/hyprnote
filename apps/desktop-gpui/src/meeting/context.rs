@@ -169,18 +169,14 @@ async fn load_context(
             Transcript {
                 started_at,
                 ended_at: None,
-                segments: crate::editor::transcript::live_lines(
-                    &stored,
-                    &live,
-                    &transcripts.self_label,
-                )
-                .into_iter()
-                .map(|(speaker, start_ms, text)| Segment {
-                    speaker,
-                    text,
-                    start_ms: Some(start_ms),
-                })
-                .collect(),
+                segments: crate::editor::transcript::live_lines(&stored, &live, &transcripts.me)
+                    .into_iter()
+                    .map(|(speaker, start_ms, text)| Segment {
+                        speaker,
+                        text,
+                        start_ms: Some(start_ms),
+                    })
+                    .collect(),
                 now_ms: started_at.and_then(|started| {
                     let now = u64::try_from(chrono::Utc::now().timestamp_millis()).ok()?;
                     i64::try_from(now.checked_sub(started)?).ok()

@@ -22,10 +22,11 @@ fn active_runs() -> &'static Mutex<HashSet<String>> {
     RUNS.get_or_init(Mutex::default)
 }
 
-struct RunGuard(String);
+/// Unlocked fork: also taken by the header's manual Notion send.
+pub(super) struct RunGuard(String);
 
 impl RunGuard {
-    fn acquire(workflow: &str, session: &SessionId) -> Result<Self> {
+    pub(super) fn acquire(workflow: &str, session: &SessionId) -> Result<Self> {
         let key = format!("{workflow}:{}", session.0);
         if !active_runs()
             .lock()
@@ -369,7 +370,7 @@ pub fn run(
             let result = if quitting() {
                 Err(failure("Anarlog quit before this step"))
             } else {
-                execute_step(step, &export, client.as_ref(), None).await
+                execute_step(step, &export, client.as_ref(), None, &database).await
             };
             match result {
                 Ok(detail) => results.push(detail),
@@ -487,7 +488,7 @@ fn is_notion_url(text: &str) -> bool {
     };
     let host = rest.split(['/', '?', '#']).next().unwrap_or("");
     !text.contains(char::is_whitespace)
-        && ["notion.so", "notion.site"]
+        && ["notion.so", "notion.site", "notion.com"]
             .iter()
             .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
 }
@@ -523,6 +524,7 @@ async fn execute_step(
     export: &MeetingExport,
     client: Option<&AutomationClient>,
     reserve: Option<BoxFuture<'static, Result<()>>>,
+    database: &Services,
 ) -> Result<String> {
     let kind = step["type"].as_str().unwrap_or("");
     if kind == "markdown_export" {
@@ -536,18 +538,40 @@ async fn execute_step(
     };
     // Unlocked fork: deliver straight to Notion with the user's integration token.
     // Its errors carry `NOTION_ERROR`, so the run's notice can say the Notion save failed.
+    // The outcome is recorded for the note header's Notion indicator; a run that stops at
+    // the replay reservation never reached Notion and records nothing.
     if kind == "notion_update" && crate::product::account::UNLOCKED {
-        return async {
+        let session = export.meeting.id.clone();
+        let prepared = async {
             let target = step["target"]["id"]
                 .as_str()
                 .filter(|id| !id.is_empty())
                 .ok_or_else(|| failure("Choose a Notion page or database"))?;
             super::notion_direct::prepare(target).await?;
-            reserve.await?;
-            super::notion_direct::deliver(target, export).await
+            Ok::<_, ServiceError>(target)
         }
-        .await
-        .map_err(|error| failure(format!("{NOTION_ERROR}{error}")));
+        .await;
+        let result = match prepared {
+            Ok(target) => {
+                reserve
+                    .await
+                    .map_err(|error| failure(format!("{NOTION_ERROR}{error}")))?;
+                super::notion_delivery::sending(&session);
+                super::notion_direct::deliver(target, export).await
+            }
+            Err(error) => Err(error),
+        };
+        super::notion_delivery::record(
+            database,
+            &session,
+            result
+                .as_ref()
+                .map(Clone::clone)
+                .map_err(ToString::to_string),
+            false,
+        )
+        .await;
+        return result.map_err(|error| failure(format!("{NOTION_ERROR}{error}")));
     }
     let client = client.ok_or_else(|| failure("Sign in to run this automation"))?;
     let target = step["target"]["id"]
@@ -749,7 +773,14 @@ pub fn run_starters(
                 );
             }
             let reserve = processed.map(|key| reserve_starter(&database, key, session.clone()));
-            let result = execute_step(&step, export.as_ref().unwrap(), client.as_ref(), reserve).await;
+            let result = execute_step(
+                &step,
+                export.as_ref().unwrap(),
+                client.as_ref(),
+                reserve,
+                &database,
+            )
+            .await;
             let (status, detail) = match &result {
                 Ok(detail) => ("success", detail.clone()),
                 Err(error) => ("error", error.to_string()),
@@ -1028,6 +1059,12 @@ mod notice_tests {
         assert_eq!(
             notices("https://evil.example/notion.so"),
             [Notice::Other("https://evil.example/notion.so".into())]
+        );
+        assert_eq!(
+            notices("https://app.notion.com/p/Weekly-4283a8315e878107"),
+            [Notice::NotionSaved(
+                "https://app.notion.com/p/Weekly-4283a8315e878107".into()
+            )]
         );
         assert_eq!(notices("notes.md"), [Notice::Other("notes.md".into())]);
     }

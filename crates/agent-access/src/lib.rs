@@ -586,11 +586,15 @@ pub async fn get_meeting_export(pool: &SqlitePool, meeting_id: String) -> Result
         load_transcript_rows(pool, &meeting_id),
         load_speaker_context(pool, &meeting_id),
     )?;
-    let self_human_id = transcript_rows
-        .iter()
-        .map(|row| row.owner_user_id.trim())
-        .find(|id| !id.is_empty())
-        .map(str::to_string);
+    // Unlocked fork: the contact the user chose as "me" speaks into the microphone.
+    let self_human_id = match self_contact_id(pool).await {
+        Some(id) => Some(id),
+        None => transcript_rows
+            .iter()
+            .map(|row| row.owner_user_id.trim())
+            .find(|id| !id.is_empty())
+            .map(str::to_string),
+    };
     let transcripts = transcript_rows
         .into_iter()
         .map(Transcript::from)
@@ -683,13 +687,34 @@ async fn load_speakers(
         .collect())
 }
 
-/// Unlocked fork: the "Your name" setting names the recording user, whose microphone
-/// speech in calls the transcript renderer labels with it.
+/// Unlocked fork: the contact the user chose as "me" (the `self_contact_id` setting), when
+/// it still exists.
+async fn self_contact_id(pool: &SqlitePool) -> Option<String> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT h.id FROM humans h WHERE h.deleted_at IS NULL AND h.id = (
+           SELECT json_extract(value_json, '$') FROM app_settings
+           WHERE id = 'self_contact_id' AND json_valid(value_json)
+             AND json_type(value_json) = 'text')",
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Unlocked fork: the user's name — the self contact's name, else the "Your name"
+/// setting — names the recording user, whose microphone speech in calls the transcript
+/// renderer labels with it.
 async fn user_display_name(pool: &SqlitePool) -> Option<String> {
     sqlx::query_scalar::<_, Option<String>>(
-        "SELECT json_extract(value_json, '$') FROM app_settings
-         WHERE id = 'user_display_name' AND json_valid(value_json)
-           AND json_type(value_json) = 'text'",
+        "SELECT COALESCE(
+           (SELECT NULLIF(TRIM(h.name), '') FROM humans h WHERE h.deleted_at IS NULL AND h.id = (
+              SELECT json_extract(value_json, '$') FROM app_settings
+              WHERE id = 'self_contact_id' AND json_valid(value_json)
+                AND json_type(value_json) = 'text')),
+           (SELECT json_extract(value_json, '$') FROM app_settings
+            WHERE id = 'user_display_name' AND json_valid(value_json)
+              AND json_type(value_json) = 'text'))",
     )
     .fetch_optional(pool)
     .await
@@ -1213,6 +1238,32 @@ mod tests {
             .to_markdown();
         assert!(
             markdown.ends_with("## Transcript\n\nAlex: Hello there\n\nAlice: Hi"),
+            "{markdown}"
+        );
+
+        // Unlocked fork: the contact chosen as "me" names the microphone, and wins over the
+        // setting it mirrors.
+        sqlx::query(
+            "INSERT INTO humans (id, name) VALUES ('alex', 'Alex Vaz');
+             INSERT INTO app_settings (id, value_json) VALUES ('self_contact_id', '\"alex\"')",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        let export = get_meeting_export(db.pool(), "meeting-1".to_string())
+            .await
+            .unwrap();
+        assert!(
+            export
+                .speakers
+                .iter()
+                .any(|speaker| speaker.is_self && speaker.human_id == "alex"),
+            "{:?}",
+            export.speakers
+        );
+        let markdown = export.to_markdown();
+        assert!(
+            markdown.ends_with("## Transcript\n\nAlex Vaz: Hello there\n\nAlice: Hi"),
             "{markdown}"
         );
     }

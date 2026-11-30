@@ -78,6 +78,8 @@ pub enum Write {
         selected: String,
         duplicate: String,
     },
+    /// Unlocked fork: "This is me" (see `me::set_self`).
+    SetSelf(String),
     /// The calendar plugin's `apply_contact_enhancement`: (re)creates the person when asked,
     /// fills the given fields and links the company when the person has none.
     Enhance {
@@ -133,6 +135,10 @@ async fn run(conn: &mut SqliteConnection, write: Write, now: &str) -> Result<()>
             )
             .await
             .map_err(failure)?;
+            // Unlocked fork: "Your name" follows the self contact's name.
+            if field == Field::Name {
+                super::me::mirror_name(conn, &id, &value).await?;
+            }
             // A new primary must not also stay in the additional list.
             if field == Field::Email {
                 let stored = stored_additional_emails(conn, &id).await?;
@@ -184,6 +190,7 @@ async fn run(conn: &mut SqliteConnection, write: Write, now: &str) -> Result<()>
             selected,
             duplicate,
         } => merge(conn, &selected, &duplicate, now).await?,
+        Write::SetSelf(id) => super::me::set_self(conn, &id, now).await?,
         Write::Enhance {
             id,
             owner,
@@ -217,6 +224,9 @@ async fn run(conn: &mut SqliteConnection, write: Write, now: &str) -> Result<()>
                 .map_err(failure)?;
             }
             let mut assignments: Vec<(&'static str, String)> = Vec::new();
+            if let Some(name) = &name {
+                super::me::mirror_name(conn, &id, name).await?;
+            }
             assignments.extend(name.map(|name| ("name = ?", name)));
             assignments.extend(email.map(|email| ("email = ?", email)));
             if !company.is_empty() {
@@ -283,9 +293,12 @@ async fn merge(
     let rows = db::list_merge_humans(conn, selected, duplicate)
         .await
         .map_err(failure)?;
+    // Unlocked fork: the chosen self contact is kept like shipping's own record.
+    let chosen = super::me::self_id(conn).await?;
     let self_id = rows
         .iter()
-        .find(|row| row.id == row.owner_user_id)
+        .find(|row| chosen.as_deref() == Some(row.id.as_str()))
+        .or_else(|| rows.iter().find(|row| row.id == row.owner_user_id))
         .map(|row| row.id.as_str())
         .unwrap_or(if duplicate == db::DEFAULT_USER_ID {
             duplicate

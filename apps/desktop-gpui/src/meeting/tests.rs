@@ -1970,6 +1970,8 @@ async fn retained_startup_recovery_keeps_unreadable_partial_audio_until_discarde
     assert!(interrupted.result.is_err());
     assert_eq!(markers().await, 1);
     assert!(partial.exists());
+    // Discard drops a retained capture's chunks only while its full recording holds the audio.
+    std::fs::write(directory.join("audio.mp3"), b"full recording").unwrap();
     super::recovery::discard(
         &fixture.runtime,
         &fixture.directory,
@@ -3166,4 +3168,347 @@ async fn http_provider_sends_device_fingerprint_only_to_anarlog() {
         !requests[1].headers.contains_key("x-device-fingerprint"),
         "non-anarlog LLM provider must not receive x-device-fingerprint"
     );
+}
+
+/// Unlocked fork: a batch-only provider that, like Soniqo did for the stalled minute, returns no
+/// words for audio holding `MUTE_MARKER` samples, and also for `long_silent_chunk` audio.
+/// Everything else gets two words at the start of the chunk. Counts every request.
+const MUTE_MARKER: i16 = 0x1234;
+
+async fn scripted_batch_fixture() -> (NetworkFixture, Arc<std::sync::atomic::AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = requests.clone();
+    let task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let counter = counter.clone();
+            tokio::spawn(async move {
+                let mut data = Vec::new();
+                let headers = loop {
+                    let mut buffer = [0; 8192];
+                    let count = stream.read(&mut buffer).await.unwrap();
+                    if count == 0 {
+                        return;
+                    }
+                    data.extend_from_slice(&buffer[..count]);
+                    if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break end + 4;
+                    }
+                };
+                let header = String::from_utf8_lossy(&data[..headers]).into_owned();
+                let length = header
+                    .lines()
+                    .find_map(|line| {
+                        let (key, value) = line.split_once(':')?;
+                        key.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap_or(0);
+                while data.len() < headers + length {
+                    let mut buffer = [0; 8192];
+                    let count = stream.read(&mut buffer).await.unwrap();
+                    if count == 0 {
+                        return;
+                    }
+                    data.extend_from_slice(&buffer[..count]);
+                }
+                counter.fetch_add(1, Ordering::SeqCst);
+                let body = &data[headers..headers + length];
+                let marker = MUTE_MARKER.to_le_bytes().repeat(8);
+                let mute = body.windows(marker.len()).any(|w| w == marker.as_slice())
+                    || length == 44 + LONG_SILENT_SAMPLES * 2;
+                let words = if mute {
+                    json!([])
+                } else {
+                    json!([{"word":"recovered","start":0.0,"end":0.1,"confidence":1.0,"speaker":0},
+                        {"word":"minute","start":0.1,"end":0.2,"confidence":1.0,"speaker":0}])
+                };
+                let body = json!({"metadata": {}, "results": {"channels": [{"alternatives": [{"transcript": if mute { "" } else { "recovered minute" }, "confidence":1.0, "words": words}]}]}}).to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            });
+        }
+    });
+    (NetworkFixture { url, task }, requests)
+}
+
+const LONG_SILENT_SAMPLES: usize = 6_400;
+
+/// Audible audio the scripted provider finds no words in.
+fn muted_speech_chunk(path: &std::path::Path) {
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: 16_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(path, spec).unwrap();
+    for _ in 0..3_200 {
+        writer.write_sample(MUTE_MARKER).unwrap();
+    }
+    writer.finalize().unwrap();
+}
+
+/// Silence the scripted provider also finds no words in (it is told apart by its length).
+fn long_silent_chunk(path: &std::path::Path) {
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: 16_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(path, spec).unwrap();
+    for _ in 0..LONG_SILENT_SAMPLES {
+        writer.write_sample(0i16).unwrap();
+    }
+    writer.finalize().unwrap();
+}
+
+/// A real incident: the live transcript stopped at 11:47 and the capture ended with a
+/// chunk per minute still on disk. The leftover minute 11 chunk returned no words, and that one
+/// failure used to end recovery before any later chunk was tried.
+struct StalledCapture {
+    fixture: Fixture,
+    chunks: PathBuf,
+    started_ms: i64,
+    capture_ms: i64,
+    server: NetworkFixture,
+    requests: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl StalledCapture {
+    const LIVE_END_MS: i64 = 707_585;
+
+    async fn new(mute_first: bool) -> Self {
+        let fixture = Fixture::new().await;
+        let (server, requests) = scripted_batch_fixture().await;
+        fixture
+            .setting("current_stt_provider", json!("deepgram"))
+            .await;
+        fixture.setting("current_stt_model", json!("nova-3")).await;
+        fixture.setting("spoken_languages", json!("[\"en\"]")).await;
+        fixture
+            .setting("ai_provider:stt:deepgram", json!({"base_url": server.url}))
+            .await;
+        let started_ms: i64 = 1_796_065_336_387;
+        // The recorder stamps its own start a little after the marker's.
+        let capture_ms = started_ms + 250;
+        let live: Vec<Word> = (0..=Self::LIVE_END_MS / 1_000)
+            .map(|second| Word {
+                end_ms: second * 1_000 + 585,
+                ..word(&format!("live-{second}"), second * 1_000 + 185)
+            })
+            .collect();
+        assert_eq!(live.last().unwrap().end_ms, Self::LIVE_END_MS);
+        fixture
+            .sql(
+                "UPDATE transcripts SET started_at_ms = ?, words_json = ? WHERE id = ?",
+                vec![
+                    json!(started_ms),
+                    json!(serde_json::to_string(&live).unwrap()),
+                    json!(fixture.transcript),
+                ],
+            )
+            .await;
+        let directory =
+            super::retention::session_directory(&fixture.directory, &fixture.session).unwrap();
+        let chunks = directory.join("audio-recovery");
+        std::fs::create_dir_all(&chunks).unwrap();
+        // Minute 11 (still overlapping live words) through minute 46, as the recorder names them.
+        for minute in 11..47 {
+            let start = minute * 60_000;
+            let name = format!("{capture_ms}-{start}-{}-{start}.mp3", start + 60_000);
+            if minute == 11 && mute_first {
+                muted_speech_chunk(&chunks.join(name));
+            } else {
+                silent_chunk(&chunks.join(name));
+            }
+        }
+        fixture
+            .setting(
+                &format!("capture_lifecycle_pending:{}", fixture.session.0),
+                json!({"version": 1, "sessionId": fixture.session, "transcriptId": fixture.transcript,
+                    "retainAudio": true, "startedAt": started_ms}),
+            )
+            .await;
+        Self {
+            fixture,
+            chunks,
+            started_ms,
+            capture_ms,
+            server,
+            requests,
+        }
+    }
+
+    async fn recover(&self) -> super::recovery::InterruptedCapture {
+        let mut reports = super::recovery::recover_startup(
+            &self.fixture.runtime,
+            self.fixture.directory.clone(),
+            Activities::default(),
+            self.fixture.providers(&self.server.url).recovery_resolver(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reports.len(), 1);
+        reports.remove(0)
+    }
+
+    async fn words(&self) -> Vec<Word> {
+        self.fixture
+            .store
+            .snapshot(self.fixture.transcript.clone())
+            .unwrap()
+            .receive()
+            .await
+            .unwrap()
+            .words
+    }
+
+    fn leftover(&self) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(&self.chunks)
+            .map(|entries| {
+                entries
+                    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    async fn markers(&self) -> usize {
+        self.fixture
+            .sql(
+                "SELECT id FROM app_settings WHERE id GLOB 'capture_lifecycle_pending:*'",
+                vec![],
+            )
+            .await
+            .len()
+    }
+}
+
+#[tokio::test]
+async fn startup_recovery_adds_every_leftover_minute_after_a_stalled_live_transcript() {
+    let capture = StalledCapture::new(false).await;
+    capture.recover().await.result.unwrap();
+    let words = capture.words().await;
+    let offset = capture.capture_ms - capture.started_ms;
+    // Live words stay as they were.
+    assert_eq!(
+        words.iter().filter(|w| w.id.starts_with("live-")).count(),
+        (StalledCapture::LIVE_END_MS / 1_000 + 1) as usize
+    );
+    // Minute 11's words land on live speech and are dropped; every later minute is added once,
+    // at its absolute place in the meeting.
+    let recovered: Vec<_> = words
+        .iter()
+        .filter(|w| !w.id.starts_with("live-"))
+        .collect();
+    assert!(recovered.iter().all(|w| w.start_ms >= 12 * 60_000));
+    for minute in 12..47 {
+        let start = minute * 60_000 + offset;
+        let at: Vec<_> = recovered
+            .iter()
+            .filter(|w| w.start_ms >= start && w.end_ms <= start + 200)
+            .collect();
+        assert_eq!(at.len(), 2, "minute {minute}: {at:?}");
+        assert_eq!(at[0].start_ms, start);
+    }
+    assert_eq!(recovered.len(), 35 * 2);
+    assert!(
+        words
+            .windows(2)
+            .all(|pair| pair[0].start_ms <= pair[1].start_ms)
+    );
+    // Only now are the chunks gone, and the capture is finished.
+    assert!(capture.leftover().is_empty());
+    assert_eq!(capture.markers().await, 0);
+    capture.fixture.close().await;
+}
+
+#[tokio::test]
+async fn startup_recovery_goes_past_a_chunk_the_provider_returns_nothing_for() {
+    let capture = StalledCapture::new(true).await;
+    let report = capture.recover().await;
+    assert!(report.result.is_err(), "the muted minute is unrecovered");
+    // Every other minute was transcribed and saved.
+    let words = capture.words().await;
+    let offset = capture.capture_ms - capture.started_ms;
+    for minute in 12..47 {
+        let start = minute * 60_000 + offset;
+        assert!(
+            words.iter().any(|w| w.start_ms == start),
+            "minute {minute} missing"
+        );
+    }
+    // The muted minute keeps its audio and the marker stays, so the next launch retries it.
+    let muted = format!(
+        "{}-{}-{}-{}.mp3",
+        capture.capture_ms,
+        11 * 60_000,
+        12 * 60_000,
+        11 * 60_000
+    );
+    assert_eq!(capture.leftover(), vec![muted.clone()]);
+    assert_eq!(capture.markers().await, 1);
+    // It was tried more than once (35 good minutes + 2 tries of the muted one).
+    assert_eq!(capture.requests.load(Ordering::SeqCst), 37);
+    // A retained capture's Discard keeps the chunk while no full recording holds its audio...
+    let directory = capture.chunks.parent().unwrap().to_path_buf();
+    super::recovery::discard(
+        &capture.fixture.runtime,
+        &capture.fixture.directory,
+        report.session.clone(),
+        report.transcript.clone(),
+        report.retained,
+    )
+    .await
+    .unwrap();
+    assert_eq!(capture.leftover(), vec![muted]);
+    assert_eq!(capture.markers().await, 0);
+    assert!(!directory.join("audio.mp3").exists());
+    capture.fixture.close().await;
+}
+
+#[tokio::test]
+async fn a_silent_minute_with_no_words_is_finished_not_retried() {
+    let fixture = Fixture::new().await;
+    let (server, requests) = scripted_batch_fixture().await;
+    fixture
+        .setting("current_stt_provider", json!("deepgram"))
+        .await;
+    fixture.setting("current_stt_model", json!("nova-3")).await;
+    fixture.setting("spoken_languages", json!("[\"en\"]")).await;
+    fixture
+        .setting("ai_provider:stt:deepgram", json!({"base_url": server.url}))
+        .await;
+    let directory =
+        super::retention::session_directory(&fixture.directory, &fixture.session).unwrap();
+    let chunks = directory.join("audio-recovery");
+    std::fs::create_dir_all(&chunks).unwrap();
+    long_silent_chunk(&chunks.join("1000-0-60000-0.mp3"));
+    fixture
+        .setting(
+            &format!("capture_lifecycle_pending:{}", fixture.session.0),
+            json!({"version": 1, "sessionId": fixture.session, "transcriptId": fixture.transcript,
+                "retainAudio": true, "startedAt": 1000}),
+        )
+        .await;
+    let reports = super::recovery::recover_startup(
+        &fixture.runtime,
+        fixture.directory.clone(),
+        Activities::default(),
+        fixture.providers(&server.url).recovery_resolver(),
+    )
+    .await
+    .unwrap();
+    reports[0].result.as_ref().unwrap();
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert_eq!(std::fs::read_dir(&chunks).unwrap().count(), 0);
+    fixture.close().await;
 }

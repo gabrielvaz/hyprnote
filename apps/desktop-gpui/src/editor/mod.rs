@@ -13,6 +13,7 @@ pub mod menu;
 pub mod model;
 mod pane;
 pub mod persistence;
+pub mod rich_text;
 mod sequence;
 mod services;
 pub(crate) mod surface;

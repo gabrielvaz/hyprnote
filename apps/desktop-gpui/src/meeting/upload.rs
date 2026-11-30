@@ -1609,6 +1609,14 @@ async fn transcribe_and_retain(
 /// Unlocked fork: names the new transcript's remote voices from the recording's active-speaker
 /// timeline. A failure only leaves them "Speaker N".
 async fn name_remote_speakers(runtime: &RuntimeHandle, session: &SessionId) {
+    // Unlocked fork: the user took part in what they recorded.
+    let id = session.clone();
+    let added = runtime.submit(move |services| async move {
+        crate::workspace::contacts::me::add_participant(&services, &id).await
+    });
+    if let Err(error) = async { added?.receive().await }.await {
+        tracing::warn!(%error, "failed to list the user among the meeting's participants");
+    }
     if let Err(error) = super::active_speakers::name_remote_speakers(runtime, session.clone()).await
     {
         tracing::warn!(%error, "failed to name remote speakers from the meeting app");

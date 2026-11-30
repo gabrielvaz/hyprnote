@@ -73,6 +73,8 @@ pub struct ContactsData {
     pub organizations: Vec<Organization>,
     /// Shipping's `useOwnerUserId`: the local library owner when nobody is signed in.
     pub local_owner: SharedString,
+    /// Unlocked fork: the contact the user chose as "me" (`me::SELF_CONTACT_KEY`).
+    pub self_contact: Option<SharedString>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -145,10 +147,24 @@ fn compare(sort: SortOption, a: (&str, &str), b: (&str, &str)) -> Ordering {
 }
 
 impl ContactsData {
+    /// Yourself: the contact chosen as "me" while it exists, else the signed-in account or
+    /// the local library owner.
     pub fn owner(&self, viewer: Option<&str>) -> SharedString {
+        if let Some(id) = self
+            .self_contact
+            .as_ref()
+            .filter(|id| self.human(id).is_some())
+        {
+            return id.clone();
+        }
         viewer
             .map(SharedString::new)
             .unwrap_or_else(|| self.local_owner.clone())
+    }
+
+    /// Whether `id` is the contact chosen as "me".
+    pub fn is_self(&self, id: &str) -> bool {
+        self.self_contact.as_deref() == Some(id)
     }
 
     pub fn human(&self, id: &str) -> Option<&Human> {
@@ -349,6 +365,7 @@ fn summary(row: &Value) -> Vec<SharedString> {
 
 /// Reads the tables `CONTACTS_SQL` reads, so it notifies on every change to them.
 pub const CONTACTS_CHANGES_SQL: &str = "SELECT EXISTS(SELECT 1 FROM humans) AS humans,
+    (SELECT value_json FROM app_settings WHERE id = 'self_contact_id') AS self_contact,
     EXISTS(SELECT 1 FROM organizations) AS organizations,
     EXISTS(SELECT 1 FROM sessions) AS sessions,
     EXISTS(SELECT 1 FROM chat_groups) AS chat_groups";
@@ -380,7 +397,12 @@ pub const CONTACTS_SQL: &str = "SELECT 'human' AS kind, id, created_at, organiza
       SELECT owner_user_id, updated_at, 2 FROM chat_groups
       WHERE owner_user_id <> '' AND deleted_at IS NULL
     ) ORDER BY source_priority, updated_at DESC, user_id LIMIT 1
-  ), ''), '', '', '', '', '', '', '', '', 0, NULL, NULL, NULL, NULL, 0";
+  ), ''), '', '', '', '', '', '', '', '', 0, NULL, NULL, NULL, NULL, 0
+  UNION ALL
+  SELECT 'self', COALESCE((SELECT h.id FROM humans h WHERE h.deleted_at IS NULL AND h.id = (
+      SELECT json_extract(value_json, '$') FROM app_settings
+      WHERE id = 'self_contact_id' AND json_valid(value_json) AND json_type(value_json) = 'text'
+    )), ''), '', '', '', '', '', '', '', '', 0, NULL, NULL, NULL, NULL, 0";
 
 pub fn decode(rows: &[Value]) -> ContactsData {
     let mut data = ContactsData {
@@ -418,6 +440,12 @@ pub fn decode(rows: &[Value]) -> ContactsData {
                 avatar: optional(row, "avatar"),
                 team_workspace: flag(row, "team_workspace"),
             }),
+            Some("self") => {
+                let id = row["id"].as_str().unwrap_or_default().trim();
+                if !id.is_empty() {
+                    data.self_contact = Some(id.to_owned().into());
+                }
+            }
             Some("owner") => {
                 let owner = row["id"].as_str().unwrap_or_default().trim();
                 if !owner.is_empty() {
@@ -504,6 +532,7 @@ mod tests {
             ],
             organizations: vec![organization("o-beta", "Beta"), pinned_org, team],
             local_owner: "me".into(),
+            self_contact: None,
         };
         let sections = data.sections("me", "", SortOption::Alphabetical);
         assert_eq!(sections.team.len(), 1);
@@ -516,11 +545,38 @@ mod tests {
     }
 
     #[test]
+    fn the_contact_chosen_as_me_is_yourself_while_it_exists() {
+        let mut data = ContactsData {
+            humans: vec![human("a", "Ana", ""), human("owner", "", "")],
+            organizations: Vec::new(),
+            local_owner: "owner".into(),
+            self_contact: Some("a".into()),
+        };
+        assert_eq!(data.owner(None), "a");
+        assert_eq!(data.owner(Some("account")), "a");
+        assert!(data.is_self("a"));
+        assert!(!data.is_self("owner"));
+        let sections = data.sections("a", "", SortOption::Alphabetical);
+        assert_eq!(ids(&sections.others), ["owner"]);
+        data.humans.retain(|human| human.id != "a");
+        assert_eq!(data.owner(None), "owner");
+        assert_eq!(data.owner(Some("account")), "account");
+
+        let decoded = decode(&[
+            serde_json::json!({"kind": "human", "id": "a", "name": "Ana"}),
+            serde_json::json!({"kind": "self", "id": "a"}),
+        ]);
+        assert_eq!(decoded.self_contact.as_deref(), Some("a"));
+        assert_eq!(decoded.owner(None), "a");
+    }
+
+    #[test]
     fn selection_falls_back_to_yourself_then_the_first_person_then_an_organization() {
         let mut data = ContactsData {
             humans: vec![human("a", "A", ""), human("me", "Me", "")],
             organizations: vec![organization("o", "O")],
             local_owner: "me".into(),
+            self_contact: None,
         };
         let chosen = Selection::Organization("o".into());
         assert_eq!(data.effective_selection(Some(&chosen), "me"), Some(chosen));

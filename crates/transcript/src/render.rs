@@ -185,6 +185,19 @@ pub(crate) fn render_transcript_segments_ungrouped(
 
     all_segments.sort_by_key(|seg| seg.words.first().map(|w| w.start_ms).unwrap_or(i64::MAX));
 
+    // Unlocked fork: in a call the microphone carries only the local user, so its unassigned
+    // speech is attributed to the user's own contact, as if assigned to them: the segment
+    // names that person and behaves like any other assigned speaker.
+    if let Some(self_id) = &call_self_human_id {
+        for segment in &mut all_segments {
+            if segment.key.channel == ChannelProfile::DirectMic
+                && segment.key.speaker_human_id.is_none()
+            {
+                segment.key.speaker_human_id = Some(self_id.clone());
+            }
+        }
+    }
+
     // Unlocked fork: in a call the user is speaker one, so remote voices count from two.
     let first_unknown_speaker_number = if call_self_human_id.is_some() { 2 } else { 1 };
     let ctx = SpeakerLabelContext {
@@ -856,8 +869,13 @@ mod tests {
             labels(&segments),
             ["Speaker 2", "Alex", "Speaker 3", "Alex"]
         );
-        // The label is display-only: no identity is written into the key.
-        assert!(segments.iter().all(|s| s.key.speaker_human_id.is_none()));
+        // The microphone's speech is attributed to the user's contact; remote voices stay
+        // unassigned.
+        let ids: Vec<Option<&str>> = segments
+            .iter()
+            .map(|s| s.key.speaker_human_id.as_deref())
+            .collect();
+        assert_eq!(ids, [None, Some("self"), None, Some("self")]);
     }
 
     #[test]
@@ -872,6 +890,25 @@ mod tests {
         ));
 
         assert_eq!(labels(&segments), ["Speaker 2", "You", "Speaker 3", "You"]);
+    }
+
+    #[test]
+    fn call_labels_microphone_as_you_when_the_users_contact_is_not_loaded() {
+        let segments = render_transcript_segments(call_request(vec![], Some("self"), vec![]));
+
+        assert_eq!(labels(&segments), ["Speaker 2", "You", "Speaker 3", "You"]);
+        assert_eq!(segments[1].key.speaker_human_id.as_deref(), Some("self"));
+    }
+
+    #[test]
+    fn microphone_only_recording_does_not_attribute_speech_to_the_user() {
+        let mut request = call_request(vec![], Some("self"), vec![]);
+        request.transcripts[0]
+            .words
+            .retain(|word| word.channel == 0);
+        let segments = render_transcript_segments(request);
+
+        assert!(segments.iter().all(|s| s.key.speaker_human_id.is_none()));
     }
 
     #[test]

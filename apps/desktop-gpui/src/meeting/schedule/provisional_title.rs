@@ -474,10 +474,7 @@ mod tests {
             ("Pricing review – Zoom", "Pricing review"),
             ("Meet - Product review - Google Chrome", "Product review"),
             ("Meet – Revisão de vendas — Safari", "Revisão de vendas"),
-            (
-                "Meet – Planning - Google Chrome - Alex (Work)",
-                "Planning",
-            ),
+            ("Meet – Planning - Google Chrome - Alex (Work)", "Planning"),
             ("Kickoff Atlas - Microsoft\u{200B} Edge", "Kickoff Atlas"),
             (
                 "  Riunione   budget Q4  |  Microsoft Teams ",

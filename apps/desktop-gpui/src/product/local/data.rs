@@ -74,6 +74,9 @@ pub struct CanonicalMeeting {
     /// unset), which labels the microphone in calls; `None` leaves labels unchanged.
     #[serde(skip)]
     pub self_speaker_name: Option<String>,
+    /// Unlocked fork: the self contact the microphone is attributed to in calls.
+    #[serde(skip)]
+    pub self_speaker_id: Option<String>,
 }
 
 impl CanonicalMeeting {
@@ -95,9 +98,10 @@ pub async fn snapshot(runtime: &RuntimeHandle, id: SessionId) -> Result<Canonica
         ).await.map_err(failure)?;
         let participants = services.executor.execute("SELECT * FROM session_participants WHERE session_id=? AND deleted_at IS NULL ORDER BY created_at,id".into(),vec![json!(id)]).await.map_err(failure)?;
         let humans = services.executor.execute("SELECT * FROM humans WHERE id IN (SELECT human_id FROM session_participants WHERE session_id=?) ORDER BY id".into(),vec![json!(id)]).await.map_err(failure)?;
-        let user_name = services.executor.execute(crate::meeting::store::USER_NAME_SQL.into(), vec![]).await.map_err(failure)?;
-        let self_speaker_name = Some(user_name.first().and_then(|row| row["name"].as_str()).unwrap_or_default().to_owned());
-        Ok(CanonicalMeeting { version: 1, session, documents, transcripts, participants, humans, self_speaker_name })
+        let me = services.executor.execute(crate::meeting::store::SELF_SQL.into(), vec![]).await.map_err(failure)?;
+        let self_speaker_name = Some(me.first().and_then(|row| row["name"].as_str()).unwrap_or_default().to_owned());
+        let self_speaker_id = crate::workspace::contacts::me::row_id(me.first(), "id");
+        Ok(CanonicalMeeting { version: 1, session, documents, transcripts, participants, humans, self_speaker_name, self_speaker_id })
     })?.receive().await
 }
 
@@ -518,6 +522,7 @@ fn from_markdown(title: &str, content: &str) -> Result<CanonicalMeeting> {
         participants: vec![],
         humans: vec![],
         self_speaker_name: None,
+        self_speaker_id: None,
     })
 }
 

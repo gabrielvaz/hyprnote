@@ -6,6 +6,7 @@
 
 pub mod controller;
 pub mod insertion;
+pub mod keys;
 pub mod overlay;
 mod preview;
 pub mod recorder;
@@ -24,11 +25,11 @@ use gpui::{
 };
 
 use crate::{meeting::config::ProviderServices, meeting::live::LiveState, product::settings};
-use controller::{Controller, Effect, MAX_RECORDING, Phase};
+use controller::{Controller, Effect, MAX_RECORDING, Mode, Phase};
 use insertion::Insertion;
 use overlay::{BarEvent, DictationBar, Panel};
 use recorder::{Recorder, Update};
-use shortcut::{ShortcutEvent, Shortcuts};
+use shortcut::{Action, ShortcutEvent, Shortcuts};
 
 /// What the Dictation settings page reads, and its requests (shipping's `useDictationStatus`).
 #[derive(Default)]
@@ -100,8 +101,7 @@ struct Services {
 
 #[derive(Clone, PartialEq)]
 struct Armed {
-    shortcut: String,
-    hands_free: bool,
+    bindings: Vec<keys::Binding>,
     retry: u64,
 }
 
@@ -329,8 +329,14 @@ impl Dictation {
             });
         }
         let desired = armed(pro, enabled, meeting, capturing).then(|| Armed {
-            shortcut: self.text("dictation_shortcut"),
-            hands_free: self.flag("dictation_hands_free"),
+            bindings: keys::ShortcutSettings::resolve(
+                &self.text(keys::HOLD_KEY),
+                &self.text(keys::HANDS_FREE_KEY),
+                &self.text(keys::PASTE_KEY),
+                &self.text(keys::LEGACY_KEY),
+                self.flag(keys::LEGACY_HANDS_FREE_KEY),
+            )
+            .bindings(),
             retry: self.retry,
         });
         if desired == self.armed {
@@ -340,8 +346,7 @@ impl Dictation {
         let Some(armed) = desired else {
             return;
         };
-        self.controller.set_hands_free(armed.hands_free);
-        match self.shortcuts.configure(Some(&armed.shortcut)) {
+        match self.shortcuts.configure(&armed.bindings) {
             Ok(()) => {
                 self.update_status(cx, |status| {
                     status.ready = true;
@@ -367,7 +372,7 @@ impl Dictation {
         if let Err(error) = self
             .shortcuts
             .set_active(false)
-            .and_then(|()| self.shortcuts.configure(None))
+            .and_then(|()| self.shortcuts.configure(&[]))
         {
             tracing::warn!(%error, "dictation shortcut release failed");
         }
@@ -377,12 +382,55 @@ impl Dictation {
         if self.armed.is_none() || self.status.read(cx).capturing_shortcut {
             return;
         }
+        let now = std::time::Instant::now();
         let effect = match event {
-            ShortcutEvent::Pressed => self.controller.press(),
-            ShortcutEvent::Released => self.controller.release(false),
+            ShortcutEvent::Pressed(Action::Hold) => self.controller.press(Mode::Hold, now),
+            ShortcutEvent::Released(Action::Hold) => self.controller.release(now),
+            ShortcutEvent::Pressed(Action::Toggle) => self.controller.press(Mode::HandsFree, now),
+            ShortcutEvent::Pressed(Action::ToggleStart) => {
+                self.controller.begin(Mode::HandsFree, now)
+            }
+            ShortcutEvent::Pressed(Action::ToggleStop) => self.controller.stop(),
+            // On release, so the shortcut's own keys are up before the text goes in.
+            ShortcutEvent::Released(Action::PasteLast) => return self.paste_last(cx),
+            ShortcutEvent::Interrupted(_) => self.controller.interrupted(now),
+            ShortcutEvent::Pressed(_) | ShortcutEvent::Released(_) => None,
             ShortcutEvent::Cancelled => return self.cancel(cx),
         };
         self.after(effect, cx);
+    }
+
+    /// Unlocked fork: "Paste last dictation" inserts the kept transcript again into the field
+    /// focused now, through the same insertion path as a finished dictation.
+    fn paste_last(&mut self, cx: &mut Context<Self>) {
+        if self.controller.phase() != Phase::Idle {
+            return;
+        }
+        let text = self.status.read(cx).last_transcript.to_string();
+        if text.is_empty() {
+            return;
+        }
+        if let Some(field) = in_app_target(cx) {
+            if let Err(error) = self.insert_in_app(&field, &text, cx) {
+                self.fail(&error, cx);
+            }
+            return;
+        }
+        let insertion = self.services.insertion.clone();
+        let task = self.services.runtime.spawn_blocking(move || {
+            insertion::validate(&text)?;
+            let target = insertion.capture()?;
+            insertion.insert(&target, &text)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task
+                .await
+                .unwrap_or_else(|error| Err(failed(error.to_string())));
+            if let Err(error) = result {
+                let _ = this.update(cx, |this, cx| this.fail(&error, cx));
+            }
+        })
+        .detach();
     }
 
     /// Escape, the settings page's Cancel, or disabling dictation mid-way.
@@ -396,7 +444,7 @@ impl Dictation {
 
     /// The panel's Done button and the five-minute limit.
     fn finish_now(&mut self, cx: &mut Context<Self>) {
-        let effect = self.controller.release(true);
+        let effect = self.controller.complete();
         self.after(effect, cx);
     }
 
@@ -405,6 +453,7 @@ impl Dictation {
             Some(Effect::Start) => self.start(cx),
             Some(Effect::Finish) => self.finish(cx),
             Some(Effect::Cancel) => self.release_microphone(cx),
+            Some(Effect::Discard) => return self.cancel(cx),
             None => {}
         }
         self.phase_changed(cx);

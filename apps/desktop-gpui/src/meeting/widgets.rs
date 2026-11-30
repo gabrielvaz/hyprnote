@@ -208,10 +208,20 @@ pub fn spinner(id: impl Into<ElementId>, diameter: f32, color: Hsla) -> impl Int
 
 /// The macOS floating bar's `DancingBars`: five capsules on a sine wave driven by amplitude.
 pub fn dancing_bars(id: impl Into<ElementId>, amplitude: f32, color: Hsla) -> impl IntoElement {
+    dancing_bars_scaled(id, amplitude, color, 1.)
+}
+
+/// `dancing_bars` drawn at `scale` of their 26x20 size, for the compact meeting companion.
+pub fn dancing_bars_scaled(
+    id: impl Into<ElementId>,
+    amplitude: f32,
+    color: Hsla,
+    scale: f32,
+) -> impl IntoElement {
     const COUNT: usize = 5;
     clock(
         id,
-        div().flex_shrink_0().w(px(26.)).h(px(20.)),
+        div().flex_shrink_0().w(px(26. * scale)).h(px(20. * scale)),
         move |frame, time| {
             frame.child(
                 canvas(
@@ -219,22 +229,23 @@ pub fn dancing_bars(id: impl Into<ElementId>, amplitude: f32, color: Hsla) -> im
                     move |bounds, _, window, _| {
                         let normalized = amplitude.clamp(0., 1.) as f64;
                         let center = (COUNT as f64 - 1.) / 2.;
-                        let total = COUNT as f32 * 3. + (COUNT as f32 - 1.) * 2.;
+                        let total = (COUNT as f32 * 3. + (COUNT as f32 - 1.) * 2.) * scale;
                         let left = bounds.left() + (bounds.size.width - px(total)) / 2.;
                         for index in 0..COUNT {
                             let distance = (index as f64 - center).abs() / center.max(1.);
                             let envelope = 1. - distance * 0.42;
                             let wave = (time as f64 * 8.5 + index as f64 * 0.68).sin() * 0.5 + 0.5;
                             let drive = 0.4 + normalized * 0.9;
-                            let height =
-                                (20. * drive * envelope * (0.4 + wave * 0.6)).clamp(4., 20.) as f32;
+                            let height = (20. * drive * envelope * (0.4 + wave * 0.6))
+                                .clamp(4., 20.) as f32
+                                * scale;
                             window.paint_quad(fill(
                                 gpui::Bounds::new(
                                     point(
-                                        left + px(index as f32 * 5.),
+                                        left + px(index as f32 * 5. * scale),
                                         bounds.center().y - px(height / 2.),
                                     ),
-                                    size(px(3.), px(height)),
+                                    size(px(3. * scale), px(height)),
                                 ),
                                 color,
                             ));

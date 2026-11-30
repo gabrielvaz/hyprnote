@@ -20,6 +20,10 @@ pub const LAST_SEEN_VERSION: &str = "LastSeenVersion";
 /// `plugins/tray/src/ext.rs`.
 pub const TRAY: &str = "tray";
 pub const SHOW_EVENTS_IN_MENU_BAR: &str = "show_events_in_menu_bar";
+/// Unlocked fork: state the fork keeps beside shipping's scopes.
+pub const UNLOCKED: &str = "anarlog_unlocked";
+/// Where the meeting companion's pill was last dragged to.
+pub const MEETING_COMPANION_PLACEMENT: &str = "MeetingCompanionPlacement";
 
 /// The channel run's store; absent in a sandbox profile.
 #[derive(Clone, Default)]

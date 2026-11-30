@@ -20,6 +20,7 @@ pub mod mutations;
 pub mod navigation;
 mod note_lock;
 pub mod notes;
+pub mod notion_delivery;
 pub mod notion_direct;
 mod open_note;
 pub(crate) use open_note::rename_notes;

@@ -370,6 +370,16 @@ impl Notifications {
             .and_then(|setting| setting.value.as_bool())
             .unwrap_or(true)
     }
+
+    /// Unlocked fork: the `floating_bar_size` setting's pill.
+    pub(super) fn floating_bar_metrics(&self) -> crate::meeting::companion::PillMetrics {
+        crate::meeting::companion::PillMetrics::for_setting(
+            self.preferences
+                .as_ref()
+                .map(|snapshot| choice(snapshot, "floating_bar_size"))
+                .unwrap_or_default(),
+        )
+    }
 }
 
 fn choice<'a>(snapshot: &'a Snapshot, key: &str) -> &'a str {
