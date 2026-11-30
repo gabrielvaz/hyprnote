@@ -35,7 +35,15 @@ fn note_editor_and_title_expose_their_text_and_caret() {
 fn sidebar_names_its_controls_and_lists_the_timeline() {
     let app = Harness::start();
     let tree = app.tree();
-    for name in ["Hide sidebar", "Search", "New note", "Sort notes"] {
+    for name in [
+        "Hide sidebar",
+        "Search",
+        "Sort notes",
+        "New note",
+        "Home",
+        "Chat",
+        "Settings",
+    ] {
         assert!(tree.find(Role::Button, name).clickable(), "{name}");
     }
     let timeline = tree.find(Role::List, "Timeline");
@@ -66,6 +74,25 @@ fn sidebar_names_its_controls_and_lists_the_timeline() {
     assert_eq!(
         tree.root().items(Role::TextInput)[0].value(),
         Some("Weekly product sync")
+    );
+}
+
+#[test]
+fn sidebar_home_returns_from_a_note_to_the_home_view() {
+    let app = Harness::start();
+    app.open(Route::Session(SessionId("s-sync".into())));
+    assert!(
+        app.tree()
+            .try_find(Role::Button, "Start Recording")
+            .is_none()
+    );
+    let home = app.tree().find(Role::Button, "Home").id;
+    app.press(home);
+    let tree = app.tree();
+    assert!(
+        tree.try_find(Role::Button, "Start Recording").is_some(),
+        "{}",
+        tree.outline()
     );
 }
 

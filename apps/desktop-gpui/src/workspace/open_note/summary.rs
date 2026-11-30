@@ -465,6 +465,7 @@ impl NoteView {
             cx.notify();
             return;
         };
+        let summary_text = stream.clone();
         let observer: StreamObserver = Arc::new(move |update| {
             if let Ok(mut stream) = stream.lock() {
                 stream.0.push_str(&update.text);
@@ -510,14 +511,12 @@ impl NoteView {
                 match result {
                     Ok(_) => {
                         this.jobs.remove(&session);
-                        let title = this
-                            .current
-                            .as_ref()
-                            .filter(|current| current.summary.id == session)
-                            .map(|current| current.summary.title.to_string())
+                        let summary = summary_text
+                            .lock()
+                            .map(|stream| stream.0.clone())
                             .unwrap_or_default();
-                        crate::meeting::automation::summary_ready(&session, &title, cx);
-                        cx.emit(super::NoteEvent::SummaryReady(session.clone()));
+                        // The title comes first, so automations (Notion) receive it.
+                        this.title_then_summary_ready(session.clone(), summary, cx);
                     }
                     Err(desktop_runtime::ServiceError::Cancelled) => {
                         this.jobs.remove(&session);
@@ -533,6 +532,88 @@ impl NoteView {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Unlocked fork: names an untitled meeting from its new summary with the user's model,
+    /// then posts the summary notification and emits `SummaryReady` so automations run with
+    /// the final title. Any failure keeps the current title and still emits.
+    fn title_then_summary_ready(
+        &mut self,
+        session: SessionId,
+        summary: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(services) = cx.try_global::<AiViewServices>().cloned() else {
+            return self.summary_ready(session, None, cx);
+        };
+        let runtime = self.runtime.clone();
+        let ai = services.ai.clone();
+        let id = session.clone();
+        let queue = services.ai.enqueue(Box::pin(async move {
+            super::auto_title::generate(&runtime, &ai, id, summary).await
+        }));
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let generated = match queue {
+                Ok(reply) => reply.await.map_err(failure).and_then(|result| result),
+                Err(error) => Err(error),
+            };
+            let generated = generated
+                .inspect_err(|error| tracing::warn!(%error, "automatic meeting title skipped"))
+                .ok()
+                .flatten();
+            // A title the user is typing in this view wins over the generated one.
+            let rename = this
+                .update(cx, |this, cx| {
+                    generated.filter(|_| {
+                        !(this.session_id() == Some(&session) && this.has_unsaved_title(cx))
+                    })
+                })
+                .ok()
+                .flatten();
+            let mut renamed = None;
+            if let Some((base, title)) = rename {
+                // Conditional on the stored title and revision, so a concurrent rename wins.
+                let result = async {
+                    runtime
+                        .rename_session(desktop_runtime::RenameSession {
+                            base,
+                            title: title.clone(),
+                        })?
+                        .receive()
+                        .await
+                }
+                .await;
+                match result {
+                    Ok(_) => renamed = Some(title),
+                    Err(error) => tracing::warn!(%error, "automatic meeting title not saved"),
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                if renamed.is_some() && this.session_id() == Some(&session) {
+                    this.refresh_session(cx);
+                }
+                this.summary_ready(session, renamed, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn summary_ready(
+        &mut self,
+        session: SessionId,
+        title: Option<Arc<str>>,
+        cx: &mut Context<Self>,
+    ) {
+        let title = title.map(|title| title.to_string()).unwrap_or_else(|| {
+            self.current
+                .as_ref()
+                .filter(|current| current.summary.id == session)
+                .map(|current| current.summary.title.to_string())
+                .unwrap_or_default()
+        });
+        crate::meeting::automation::summary_ready(&session, &title, cx);
+        cx.emit(super::NoteEvent::SummaryReady(session));
     }
 
     /// Shipping's summary after an upload, re-transcription or transcript import: the view

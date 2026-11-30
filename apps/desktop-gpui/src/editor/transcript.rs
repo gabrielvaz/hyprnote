@@ -3,7 +3,8 @@
 //! words), rendered by the same `anlg_transcript` segmenter. While a meeting is live, stored
 //! segments merge with the live ones and partial words show faded and italic. Uploads and
 //! re-transcription run through `meeting::upload`; the view also owns the Transcript tab's
-//! right-click menu, Space playback and segment selection (⌘⇧↑/↓).
+//! right-click menu, Space playback and segment selection (⌘⇧↑/↓). Outside edit mode the words
+//! are selectable text: a drag selects across segments and ⌘C or the right-click Copy copies it.
 
 mod speakers;
 
@@ -22,8 +23,8 @@ use desktop_runtime::{RuntimeHandle, SessionId};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
     FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveText, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, Point, Render, ScrollEvent, SharedString, StyledText, Subscription,
-    Task, Window, div, prelude::*, px, rgb, rgba, svg,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollEvent, SharedString,
+    StyledText, Subscription, Task, Window, canvas, div, prelude::*, px, rgb, rgba, svg,
 };
 use serde_json::{Value, json};
 
@@ -42,6 +43,7 @@ use crate::{
     ui::{
         input::{InputEvent, TextInput},
         scroll::BottomAnchor,
+        selection::TextSelection,
         theme::{Theme, theme},
     },
     workspace::resource_list,
@@ -76,6 +78,10 @@ pub struct TranscriptView {
     uploads: Entity<Uploads>,
     /// The Transcript tab's right-click menu, at its window position.
     tab_menu: Option<Point<Pixels>>,
+    /// The transcript text's right-click menu, at its window position.
+    text_menu: Option<Point<Pixels>>,
+    /// The words selected by dragging over them, keyed by segment id.
+    text: TextSelection,
     /// Shipping's segment multi-selection: selected row ids and the last one clicked.
     selected: HashSet<String>,
     anchor: Option<String>,
@@ -210,6 +216,8 @@ impl TranscriptView {
             focus: cx.focus_handle(),
             uploads,
             tab_menu: None,
+            text_menu: None,
+            text: TextSelection::default(),
             selected: HashSet::new(),
             anchor: None,
             order: Vec::new(),
@@ -276,6 +284,7 @@ impl TranscriptView {
             self.editors.retain(|_, editor| editor.unsaved(cx));
             self.clear_selection();
         }
+        self.text.clear();
         self.edit_mode = edit_mode;
         cx.notify();
     }
@@ -548,6 +557,21 @@ fn segments(rows: &[Value]) -> Result<Rendered, String> {
         humans,
     });
     Ok((segments, word_transcripts))
+}
+
+/// The word around `byte`: the run of non-whitespace it sits in or ends.
+fn word_at(text: &str, byte: usize) -> Range<usize> {
+    let mut byte = byte.min(text.len());
+    while !text.is_char_boundary(byte) {
+        byte -= 1;
+    }
+    let start = text[..byte].rfind(char::is_whitespace).map_or(0, |index| {
+        index + text[index..].chars().next().map_or(1, char::len_utf8)
+    });
+    let end = text[byte..]
+        .find(char::is_whitespace)
+        .map_or(text.len(), |index| byte + index);
+    start..end
 }
 
 /// Shipping's `normalizeEditableTranscriptText`.
@@ -939,6 +963,7 @@ fn batching(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TabAction {
     Copy,
+    CopySelection,
     ResumeListening,
     Retranscribe,
     DeleteRecording,
@@ -951,6 +976,28 @@ fn transcript_text(segments: &[RenderedTranscriptSegment]) -> String {
         .map(|segment| format!("{}: {}", segment.speaker_label, segment.text))
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// The selected words as plain text, from each selected segment's label and slice in order: a
+/// selection inside one segment copies only its words; one spanning segments copies each as
+/// `Speaker: words`, like the transcript export.
+fn selection_text(parts: &[(SharedString, String)]) -> Option<String> {
+    let parts: Vec<(&SharedString, &str)> = parts
+        .iter()
+        .map(|(label, text)| (label, text.trim()))
+        .filter(|(_, text)| !text.is_empty())
+        .collect();
+    match parts.as_slice() {
+        [] => None,
+        [(_, text)] => Some((*text).to_owned()),
+        parts => Some(
+            parts
+                .iter()
+                .map(|(label, text)| format!("{label}: {text}"))
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+        ),
+    }
 }
 
 /// Shipping's segment selection click: with Shift, the range from the anchor joins the
@@ -1610,6 +1657,7 @@ impl Render for TranscriptView {
                         self.segment_header(index, row, editing, selected, dark, colors, cx);
                     let body = div()
                         .mt(px(6.))
+                        .when(!editing, |body| body.cursor_text())
                         .text_sm()
                         .line_height(px(22.75))
                         .text_color(colors.foreground);
@@ -1662,13 +1710,59 @@ impl Render for TranscriptView {
                 let is_live = live.is_some();
                 self.sync_live_anchor(is_live);
                 self.scroll.sync_render(is_live);
+                let texts = self.text.texts.clone();
+                let view = cx.entity().downgrade();
                 frame
+                    // A text drag keeps following the pointer outside the transcript.
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |_, (), window, _| {
+                                let moved = view.clone();
+                                window.on_mouse_event(
+                                    move |event: &MouseMoveEvent, phase, _, cx| {
+                                        if phase.bubble() {
+                                            let _ = moved
+                                                .update(cx, |this, cx| this.drag_text(event, cx));
+                                        }
+                                    },
+                                );
+                                let released = view.clone();
+                                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                                    if phase.bubble() {
+                                        let _ = released
+                                            .update(cx, |this, _| this.text.selecting = false);
+                                    }
+                                });
+                            },
+                        )
+                        .absolute()
+                        .size_0(),
+                    )
                     .child(
                         div()
                             .id("note-transcript-scroll")
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(self.scroll.handle())
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                    this.press_text(event, cx)
+                                }),
+                            )
+                            .when(!editing, |view| {
+                                view.on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                        this.focus.focus(window, cx);
+                                        this.tab_menu = None;
+                                        this.text_menu = Some(event.position);
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    }),
+                                )
+                            })
                             .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                                 let delta_y = BottomAnchor::vertical_delta(event, window);
                                 let changed = this.scroll.on_scroll(event, window);
@@ -1685,6 +1779,12 @@ impl Render for TranscriptView {
                             .px_1()
                             .pt_2()
                             .pb(px(80.))
+                            // Selectable words record themselves as they paint, in order.
+                            .child(
+                                canvas(|_, _, _| (), move |_, (), _, _| texts.borrow_mut().clear())
+                                    .absolute()
+                                    .size_0(),
+                            )
                             .when_some(self.error.clone(), |view, error| {
                                 view.child(
                                     div()
@@ -1711,7 +1811,12 @@ impl Render for TranscriptView {
         };
         let menu = self
             .tab_menu
-            .map(|position| self.tab_menu_view(position, colors, cx));
+            .map(|position| (position, self.tab_menu_items(cx)))
+            .or_else(|| {
+                self.text_menu
+                    .map(|position| (position, self.text_menu_items(cx)))
+            })
+            .map(|(position, items)| self.tab_menu_view(position, items, colors, cx));
         frame.children(menu)
     }
 }
@@ -1824,15 +1929,17 @@ impl TranscriptView {
         let dark = colors.background.l < 0.5;
         let (text, highlights, ranges) = row_text(row, current, hovered, dark, colors.accent);
         let highlights = self.found_highlights(index, row, &ranges, &text, highlights);
+        let plain = SharedString::from(text.clone());
         let text = StyledText::new(text).with_highlights(highlights);
+        let layout = text.layout().clone();
         if !audio || ranges.is_empty() {
-            return text.into_any_element();
+            return self.text.selectable(row.id.clone(), plain, layout, text);
         }
         let starts: Vec<i64> = row.words.iter().map(|word| word.start_ms).collect();
         let view = cx.entity().downgrade();
         let hover_view = view.clone();
         let word_ranges = ranges.clone();
-        InteractiveText::new(("transcript-words", index), text)
+        let words = InteractiveText::new(("transcript-words", index), text)
             .on_click(ranges, move |word, window, cx| {
                 // Modifier clicks select segments instead (shipping's capture handler).
                 let modifiers = window.modifiers();
@@ -1840,7 +1947,12 @@ impl TranscriptView {
                     return;
                 }
                 let start = starts[word];
-                let _ = view.update(cx, |this, cx| this.seek(start, cx));
+                let _ = view.update(cx, |this, cx| {
+                    // A drag that selected text is not a click on its word.
+                    if this.text.is_empty() {
+                        this.seek(start, cx)
+                    }
+                });
             })
             .on_hover(move |position, _, _, cx| {
                 let word = position.and_then(|position| {
@@ -1855,8 +1967,8 @@ impl TranscriptView {
                         cx.notify();
                     }
                 });
-            })
-            .into_any_element()
+            });
+        self.text.selectable(row.id.clone(), plain, layout, words)
     }
 
     fn retranscribe_button(&self, colors: Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1902,7 +2014,9 @@ impl TranscriptView {
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
-        if keystroke.key == "escape" && self.tab_menu.take().is_some() {
+        if keystroke.key == "escape"
+            && (self.tab_menu.take().is_some() || self.text_menu.take().is_some())
+        {
             cx.stop_propagation();
             cx.notify();
             return;
@@ -1916,7 +2030,20 @@ impl TranscriptView {
         } else {
             modifiers.control
         };
+        let only_secondary = secondary && !modifiers.shift && !modifiers.alt;
         match keystroke.key.as_str() {
+            "c" if only_secondary && self.copy_selection(cx) => cx.stop_propagation(),
+            "a" if only_secondary && !self.edit_mode => {
+                if self.select_all_text() {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }
+            "escape" if !self.edit_mode && !self.text.is_empty() => {
+                self.text.clear();
+                cx.stop_propagation();
+                cx.notify();
+            }
             "space" if !modifiers.modified() && !self.edit_mode => {
                 self.toggle_playback(cx);
                 cx.stop_propagation();
@@ -1939,6 +2066,96 @@ impl TranscriptView {
             }
             _ => {}
         }
+    }
+
+    /// Starts a text selection at a plain left press on the words; modifier clicks stay segment
+    /// selection, and any press clears the previous text selection.
+    fn press_text(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        let modifiers = event.modifiers;
+        self.text_menu = None;
+        if self.edit_mode || modifiers.shift || modifiers.platform || modifiers.control {
+            self.text.clear();
+        } else if event.click_count >= 2 {
+            self.select_word(event.position);
+        } else {
+            self.text.press(event.position);
+        }
+        cx.notify();
+    }
+
+    /// A double click selects the word under the pointer.
+    fn select_word(&mut self, position: Point<Pixels>) {
+        self.text.selecting = false;
+        let texts = self.text.texts.borrow();
+        let Some(caret) = crate::ui::selection::caret_at(&texts, position, false) else {
+            return;
+        };
+        let Some(painted) = texts.iter().find(|painted| painted.key == caret.key) else {
+            return;
+        };
+        let range = word_at(&painted.text, caret.byte);
+        let at = |byte| crate::ui::selection::Caret {
+            key: caret.key.clone(),
+            byte,
+        };
+        let selection = (at(range.start), at(range.end));
+        drop(texts);
+        self.text.selection = Some(selection);
+    }
+
+    fn drag_text(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.text.selecting = false;
+        } else if self.text.drag(event.position) {
+            cx.notify();
+        }
+    }
+
+    /// ⌘A outside edit mode selects every segment's words.
+    fn select_all_text(&mut self) -> bool {
+        let texts = self.text.texts.borrow();
+        let (Some(first), Some(last)) = (texts.first(), texts.last()) else {
+            return false;
+        };
+        let selection = (
+            crate::ui::selection::Caret {
+                key: first.key.clone(),
+                byte: 0,
+            },
+            crate::ui::selection::Caret {
+                key: last.key.clone(),
+                byte: last.text.len(),
+            },
+        );
+        drop(texts);
+        self.text.selecting = false;
+        self.text.selection = Some(selection);
+        true
+    }
+
+    /// Copies the selected words; false when nothing is selected.
+    fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let selected = self.text.selected();
+        if selected.is_empty() {
+            return false;
+        }
+        let rows = self.rows(cx);
+        let parts: Vec<(SharedString, String)> = selected
+            .into_iter()
+            .map(|(key, text)| {
+                let label = rows
+                    .iter()
+                    .find(|row| row.id == key.as_ref())
+                    .map(|row| row.label.clone())
+                    .unwrap_or_default();
+                (label, text)
+            })
+            .collect();
+        let Some(text) = selection_text(&parts) else {
+            return false;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        true
     }
 
     /// Shipping's Space: pause while playing, otherwise play this note's recording.
@@ -1967,6 +2184,7 @@ impl TranscriptView {
     /// Opens shipping's Transcript tab context menu (`HeaderViewTranscriptActive`).
     pub fn open_tab_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.tab_menu = Some(position);
+        self.text_menu = None;
         cx.notify();
     }
 
@@ -1999,13 +2217,22 @@ impl TranscriptView {
         items
     }
 
+    /// The transcript text's right-click menu: Copy the selected words, or the whole transcript.
+    fn text_menu_items(&self, cx: &App) -> Vec<(TabAction, &'static str, bool)> {
+        let has_words = self.rows(cx).iter().any(|row| !row.words.is_empty());
+        vec![
+            (TabAction::CopySelection, "Copy", self.text.is_empty()),
+            (TabAction::Copy, "Copy transcript", !has_words),
+        ]
+    }
+
     fn tab_menu_view(
         &self,
         position: Point<Pixels>,
+        items: Vec<(TabAction, &'static str, bool)>,
         colors: Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let items = self.tab_menu_items(cx);
         gpui::deferred(
             gpui::anchored().position(position).snap_to_window().child(
                 resource_list::context_menu(colors)
@@ -2015,6 +2242,7 @@ impl TranscriptView {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                         this.tab_menu = None;
+                        this.text_menu = None;
                         cx.notify();
                     }))
                     .children(items.into_iter().map(|(action, label, disabled)| {
@@ -2037,6 +2265,7 @@ impl TranscriptView {
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();
                                             this.tab_menu = None;
+                                            this.text_menu = None;
                                             this.tab_action(action, cx);
                                         }))
                                 },
@@ -2058,6 +2287,9 @@ impl TranscriptView {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                     crate::application::toasts::success("Transcript copied to clipboard", cx);
                 }
+            }
+            TabAction::CopySelection => {
+                self.copy_selection(cx);
             }
             TabAction::ResumeListening => cx.emit(TranscriptEvent::ResumeListening),
             TabAction::Retranscribe => self.uploads.update(cx, |uploads, cx| {
@@ -2563,6 +2795,103 @@ mod tests {
         assert!(
             words.contains("there.") && !words.contains("world."),
             "{words}"
+        );
+        futures::executor::block_on(runtime.shutdown()).unwrap();
+    }
+
+    #[test]
+    fn copied_selection_keeps_one_segments_words_and_labels_each_segment_of_a_span() {
+        let part = |label: &str, text: &str| (SharedString::from(label.to_owned()), text.into());
+        assert_eq!(
+            selection_text(&[part("You", "lo there ")]).as_deref(),
+            Some("lo there")
+        );
+        assert_eq!(
+            selection_text(&[
+                part("You", "there."),
+                part("Speaker 2", "Hi"),
+                part("You", "")
+            ])
+            .as_deref(),
+            Some("You: there.\n\nSpeaker 2: Hi")
+        );
+        assert_eq!(selection_text(&[part("You", " ")]), None);
+        assert_eq!(word_at("Hello there friend", 8), 6..11);
+        assert_eq!(word_at("Hello there", 0), 0..5);
+        assert_eq!(word_at("Hello", 99), 0..5);
+    }
+
+    /// Transcript words were plain `StyledText`, so a drag selected nothing and ⌘C copied
+    /// nothing.
+    #[gpui::test]
+    fn dragging_across_segments_selects_their_words_and_cmd_c_copies_them(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        cx.update(crate::ui::theme::UiFonts::init);
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("library.sqlite"),
+        })
+        .unwrap();
+        futures::executor::block_on(ready.receive()).unwrap();
+        sql(
+            &runtime,
+            "INSERT INTO sessions (id, title) VALUES ('s', 'Sync')",
+        );
+        sql(
+            &runtime,
+            r#"INSERT INTO transcripts (id, session_id, started_at_ms, ended_at_ms, words_json)
+            VALUES ('t', 's', 0, 4000, '[{"id":"a","text":"Hello","start_ms":0,"end_ms":200,"channel":0},
+              {"id":"b","text":" there.","start_ms":200,"end_ms":400,"channel":0},
+              {"id":"c","text":"Hi","start_ms":3000,"end_ms":3200,"channel":1}]')"#,
+        );
+        let runtime_view = runtime.clone();
+        let (view, cx) = cx
+            .add_window_view(|_, cx| TranscriptView::new(runtime_view, SessionId("s".into()), cx));
+        settle(cx, &|cx| {
+            view.read_with(cx, |view, _| view.text.texts.borrow().len() == 2)
+        });
+        let (labels, start, end) = view.read_with(cx, |view, _| {
+            let texts = view.text.texts.borrow();
+            let labels: Vec<String> = view
+                .segments
+                .iter()
+                .map(|segment| segment.speaker_label.clone())
+                .collect();
+            let first = texts[0].layout.bounds();
+            let last = texts[1].layout.bounds();
+            (
+                labels,
+                first.origin + gpui::point(px(1.), px(2.)),
+                last.bottom_right() - gpui::point(px(1.), px(2.)),
+            )
+        });
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: start,
+            modifiers: Default::default(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseMoveEvent {
+            position: end,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Default::default(),
+        });
+        cx.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position: end,
+            modifiers: Default::default(),
+            click_count: 1,
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(view.read_with(cx, |view, _| !view.text.is_empty()));
+        cx.simulate_keystrokes("cmd-c");
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(
+            copied.as_deref(),
+            Some(format!("{}: Hello there.\n\n{}: Hi", labels[0], labels[1]).as_str())
         );
         futures::executor::block_on(runtime.shutdown()).unwrap();
     }

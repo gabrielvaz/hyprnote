@@ -7,7 +7,7 @@ use std::{collections::HashMap, path::Path, time::Duration};
 
 use anlg_notification_interface::{
     Notification, NotificationAction, NotificationActionMenu, NotificationContext,
-    NotificationFooter, NotificationSource,
+    NotificationFooter, NotificationSource, NotificationStyle,
 };
 use chrono::{DateTime, Utc};
 use desktop_runtime::SessionId;
@@ -25,6 +25,9 @@ use crate::{
 const REMINDER_WINDOW: chrono::TimeDelta = chrono::TimeDelta::minutes(5);
 const REMINDER_TTL: chrono::TimeDelta = chrono::TimeDelta::minutes(10);
 const BRIEF: Duration = Duration::from_secs(15);
+/// The meeting prompt is the main way into a recording, so it stays up longer than the
+/// informational notifications (the timer still pauses while hovered).
+const PROMPT: Duration = Duration::from_secs(30);
 
 /// Reads the Notifications and Meetings settings, falling back to the schema defaults until
 /// the first snapshot arrives.
@@ -144,22 +147,24 @@ pub fn mic_detected(
         .into(),
         icon: apps::footer_icon(resources, &ignorable, platform),
     });
+    let named: Vec<MicApp> = apps
+        .iter()
+        .map(|app| apps::display_app(app, platform))
+        .collect();
     let mut notification = Notification::builder()
         .key(key)
         .title(apps::detected_title(nearby))
-        .message("")
-        .timeout(BRIEF)
+        .message(apps::mic_in_use_text(&named))
+        .timeout(PROMPT)
+        .style(NotificationStyle::Prompt)
         .source(NotificationSource::MicDetected {
-            app_names: apps
-                .iter()
-                .map(|app| apps::display_name(&apps::display_app(app, platform)))
-                .collect(),
+            app_names: named.iter().map(apps::display_name).collect(),
             app_ids: ignorable.iter().map(|app| app.id.clone()).collect(),
             event_ids: nearby
                 .map(|event| vec![event.id.clone()])
                 .unwrap_or_default(),
         })
-        .action_label("Yes")
+        .action_label("Start recording")
         .build();
     notification.footer = footer;
     if let Some(icon) = apps::detected_icon(resources, apps, platform) {
@@ -426,6 +431,75 @@ mod tests {
             ..event
         };
         assert_eq!(reminders.due(&[moved], now).len(), 1);
+    }
+
+    #[test]
+    fn mic_prompt_asks_to_record_and_names_the_app() {
+        let teams = MicApp::new("com.microsoft.teams2", "Microsoft Teams");
+        let prompt = mic_detected("k".into(), std::slice::from_ref(&teams), None, None);
+        assert_eq!(prompt.title, "Record this meeting with Anarlog?");
+        assert_eq!(prompt.message, "Microsoft Teams is using your microphone");
+        assert_eq!(prompt.action_label.as_deref(), Some("Start recording"));
+        assert_eq!(prompt.style, NotificationStyle::Prompt);
+        assert_eq!(prompt.timeout, Some(PROMPT));
+        let footer = prompt.footer.expect("an identified app can be ignored");
+        assert_eq!(footer.text, "Ignore Microsoft Teams?");
+        assert_eq!(footer.action_label, "Ignore it");
+
+        let with = |names: &[&str], title: &str| NearbyEvent {
+            id: "event-1".into(),
+            title: title.into(),
+            participant_names: names.iter().map(|name| (*name).to_owned()).collect(),
+            ..NearbyEvent::default()
+        };
+        let title = |event: NearbyEvent| {
+            mic_detected("k".into(), std::slice::from_ref(&teams), Some(&event), None).title
+        };
+        assert_eq!(
+            title(with(&["Alex"], "1:1")),
+            "Record your meeting with Alex?"
+        );
+        assert_eq!(
+            title(with(&["Alex", "Ana"], "Sync")),
+            "Record your meeting with Alex and Ana?"
+        );
+        assert_eq!(
+            title(with(&[], "Weekly sync")),
+            "Record \u{201c}Weekly sync\u{201d}?"
+        );
+        assert_eq!(title(with(&[], " ")), "Record this meeting with Anarlog?");
+        assert_eq!(
+            apps::mic_in_use_text(&[
+                MicApp::new("a", "Zoom"),
+                MicApp::new("b", "Slack"),
+                MicApp::new("c", "Arc"),
+            ]),
+            "Zoom and 2 other apps are using your microphone"
+        );
+        assert_eq!(apps::mic_in_use_text(&[]), "Your microphone is in use");
+    }
+
+    #[test]
+    fn mic_prompt_buttons_keep_their_old_meaning() {
+        let context = NotificationContext {
+            key: "k".into(),
+            source: Some(NotificationSource::MicDetected {
+                app_names: vec!["Zoom".into()],
+                app_ids: vec!["us.zoom.xos".into()],
+                event_ids: Vec::new(),
+            }),
+            action: None,
+        };
+        let listen = Step::Listen {
+            event: None,
+            triggers: vec!["us.zoom.xos".into()],
+            listen: Some(true),
+        };
+        // "Start recording" is the expanded-accept button the old "Yes" was.
+        assert_eq!(respond(Action::Accept, &context), (true, listen));
+        // "Not now" reports a dismiss, like the close button and the timeout.
+        assert_eq!(respond(Action::Dismiss, &context), (false, Step::Nothing));
+        assert_eq!(respond(Action::Timeout, &context), (false, Step::Nothing));
     }
 
     #[test]

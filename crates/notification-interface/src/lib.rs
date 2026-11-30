@@ -180,6 +180,18 @@ pub enum NotificationActionVariant {
     Destructive,
 }
 
+/// How the macOS panel draws a notification. `Prompt` is the larger, high-contrast card that
+/// asks the user to start recording; everything else keeps the compact glass style.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize, specta::Type,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationStyle {
+    #[default]
+    Default,
+    Prompt,
+}
+
 /// An explicit calendar reminder action. These are intentionally semantic so the
 /// app can decide whether foregrounding its window is appropriate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
@@ -213,6 +225,8 @@ pub struct Notification {
     pub options: Option<Vec<String>>,
     pub footer: Option<NotificationFooter>,
     pub icon: Option<NotificationIcon>,
+    #[serde(default)]
+    pub style: NotificationStyle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -478,6 +492,7 @@ pub struct NotificationBuilder {
     options: Option<Vec<String>>,
     footer: Option<NotificationFooter>,
     icon: Option<NotificationIcon>,
+    style: NotificationStyle,
 }
 
 impl NotificationBuilder {
@@ -559,6 +574,11 @@ impl NotificationBuilder {
         self
     }
 
+    pub fn style(mut self, style: NotificationStyle) -> Self {
+        self.style = style;
+        self
+    }
+
     pub fn build(self) -> Notification {
         let source = self.source;
         let icon = self
@@ -581,6 +601,7 @@ impl NotificationBuilder {
             options: self.options,
             footer: self.footer,
             icon,
+            style: self.style,
         }
     }
 }

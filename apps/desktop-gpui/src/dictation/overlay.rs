@@ -1,24 +1,66 @@
 //! The dictation panel: shipping's floating bar in dictation mode (`FloatingBarView.swift` with
 //! `DictationTranscript.swift`). It is always dark, its stop control finishes the dictation
 //! ("Done"), and the expand control toggles the live transcript preview.
+//!
+//! Styled as a fixed near-black capsule (it floats over any app, light or dark): round cancel
+//! and confirm buttons around accent waveform bars, and the same dark rounded card when the
+//! live preview is expanded.
 
 use gpui::{
-    Context, EventEmitter, FontWeight, HighlightStyle, Hsla, MouseButton, Render, ScrollHandle,
-    SharedString, Size, StyledText, Window, div, prelude::*, px, rgb,
+    Context, EventEmitter, HighlightStyle, Hsla, MouseButton, Render, ScrollHandle, SharedString,
+    Size, StyledText, Window, div, prelude::*, px, rgb,
 };
 
 use super::controller::Phase;
 use crate::meeting::{
     floating::{
-        ACCENT, COMPACT_HEIGHT, EXPANDED_PADDING, HANDLE_RESERVED, ICON_SIZE, INSET, STOP_WIDTH,
-        container_size, controls_width, hover_handle, icon, palette_with,
+        ACCENT, COMPACT_HEIGHT, EXPANDED_PADDING, HANDLE_RESERVED, INSET, container_size, icon,
     },
     widgets::{dancing_bars, spinner},
 };
 use crate::ui::a11y::Accessible;
 
-/// Dictation sends `opacity: 1`, which the panel clamps to its maximum.
-const OPACITY: f32 = 0.95;
+/// Round buttons in the capsule.
+const BUTTON: f32 = 26.;
+/// The waveform's slot between cancel and confirm.
+const BARS_WIDTH: f32 = 40.;
+const GAP: f32 = 8.;
+/// Space between the capsule's edge and its first and last button.
+const SIDE_PADDING: f32 = (COMPACT_HEIGHT - BUTTON) / 2.;
+/// cancel, bars, confirm, then the expand toggle.
+const CONTROLS_WIDTH: f32 = BUTTON + GAP + BARS_WIDTH + GAP + BUTTON + GAP / 2. + BUTTON;
+const COMPACT_WIDTH: f32 = CONTROLS_WIDTH + SIDE_PADDING * 2.;
+const EXPANDED_RADIUS: f32 = 18.;
+
+/// The fixed dark style, independent of the system appearance.
+struct Style {
+    surface: Hsla,
+    border: Hsla,
+    highlight: Hsla,
+    content: Hsla,
+    muted: Hsla,
+    button: Hsla,
+    button_hover: Hsla,
+    confirm: Hsla,
+    confirm_content: Hsla,
+    chip: Hsla,
+}
+
+fn style() -> Style {
+    let white = gpui::white();
+    Style {
+        surface: Hsla::from(rgb(0x141414)).opacity(0.97),
+        border: white.opacity(0.12),
+        highlight: white.opacity(0.05),
+        content: white.opacity(0.94),
+        muted: white.opacity(0.72),
+        button: white.opacity(0.10),
+        button_hover: white.opacity(0.20),
+        confirm: white.opacity(0.94),
+        confirm_content: rgb(0x141414).into(),
+        chip: rgb(0x262626).into(),
+    }
+}
 
 /// What shipping's `getDictationPanelState` hands the panel.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -51,20 +93,28 @@ impl Panel {
     }
 }
 
-/// The panel window's size; the expand control is always shown while dictating.
+/// The panel window's size: the capsule (or the expanded card) plus the inset and the
+/// handle reserve the floating bar keeps, so the window sits where it always did.
 pub fn size(expanded: bool) -> Size<gpui::Pixels> {
-    container_size(expanded, true)
+    if expanded {
+        container_size(true, true)
+    } else {
+        gpui::size(
+            px(COMPACT_WIDTH + INSET * 2.),
+            px(COMPACT_HEIGHT + HANDLE_RESERVED + INSET * 2.),
+        )
+    }
 }
 
 pub enum BarEvent {
+    Cancel,
     Finish,
     ToggleExpanded,
 }
 
 pub struct DictationBar {
     panel: Panel,
-    hovered: bool,
-    stop_hovered: bool,
+    hovered: Option<&'static str>,
     pinned: bool,
     scroll: ScrollHandle,
 }
@@ -75,8 +125,7 @@ impl DictationBar {
     pub fn new(panel: Panel) -> Self {
         Self {
             panel,
-            hovered: false,
-            stop_hovered: false,
+            hovered: None,
             pinned: true,
             scroll: ScrollHandle::new(),
         }
@@ -181,6 +230,7 @@ impl DictationBar {
                                 .gap(px(6.))
                                 .px(px(12.))
                                 .py(px(7.))
+                                .rounded_full()
                                 .bg(chip.0)
                                 .border(px(0.5))
                                 .border_color(chip.1)
@@ -201,9 +251,128 @@ impl DictationBar {
     }
 }
 
+impl DictationBar {
+    fn hover(&self, id: &'static str) -> bool {
+        self.hovered == Some(id)
+    }
+
+    /// A round icon button; `fill` and `hover` are its background at rest and under the pointer.
+    fn round_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        fill: (Hsla, Hsla),
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(id)
+            .a11y_button(label)
+            .flex_shrink_0()
+            .size(px(BUTTON))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(if self.hover(id) { fill.1 } else { fill.0 })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                let next = if *hovered {
+                    Some(id)
+                } else if this.hovered == Some(id) {
+                    None
+                } else {
+                    this.hovered
+                };
+                if next != this.hovered {
+                    this.hovered = next;
+                    cx.notify();
+                }
+            }))
+    }
+
+    fn controls(&self, style: &Style, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let expanded = self.panel.expanded;
+        let transcribing = self.panel.phase == Phase::Transcribing;
+        let amplitude = if self.panel.phase == Phase::Recording {
+            self.panel.amplitude
+        } else {
+            0.
+        };
+        let accent: Hsla = rgb(ACCENT).into();
+        let cancel = self
+            .round_button(
+                "dictation-cancel",
+                "Cancel dictation",
+                (style.button, style.button_hover),
+                cx,
+            )
+            .cursor_pointer()
+            .child(icon("meeting/Cancel01Icon.svg", 13., style.content))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(BarEvent::Cancel)));
+        let confirm = self
+            .round_button(
+                "dictation-done",
+                if transcribing {
+                    "Finishing dictation"
+                } else {
+                    "Finish dictation"
+                },
+                (style.confirm, gpui::white()),
+                cx,
+            )
+            .a11y_disabled(transcribing)
+            .map(|button| {
+                if transcribing {
+                    button.child(spinner("dictation-finishing", 14., style.confirm_content))
+                } else {
+                    button
+                        .cursor_pointer()
+                        .child(icon("meeting/Tick02Icon.svg", 15., style.confirm_content))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(BarEvent::Finish)))
+                }
+            });
+        let toggle = self
+            .round_button(
+                "dictation-expand",
+                if expanded { "Collapse" } else { "Expand" },
+                (gpui::transparent_black(), style.button),
+                cx,
+            )
+            .aria_expanded(expanded)
+            .cursor_pointer()
+            .child(icon(
+                if expanded {
+                    "meeting/ArrowShrinkIcon.svg"
+                } else {
+                    "meeting/ArrowExpandIcon.svg"
+                },
+                13.,
+                style.muted,
+            ))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(BarEvent::ToggleExpanded)));
+        div()
+            .w(px(CONTROLS_WIDTH))
+            .h(px(COMPACT_HEIGHT))
+            .flex()
+            .items_center()
+            .child(cancel)
+            .child(
+                div()
+                    .w(px(BARS_WIDTH))
+                    .mx(px(GAP))
+                    .flex()
+                    .justify_center()
+                    .child(dancing_bars("dictation-bars", amplitude, accent)),
+            )
+            .child(confirm)
+            .child(div().w(px(GAP / 2.)))
+            .child(toggle)
+    }
+}
+
 impl Render for DictationBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = palette_with(true, OPACITY);
+        let style = style();
         let expanded = self.panel.expanded;
         let container = size(expanded);
         if window.viewport_size() != container {
@@ -211,105 +380,17 @@ impl Render for DictationBar {
         }
         let width = container.width - px(INSET * 2.);
         let body = container.height - px(INSET * 2. + HANDLE_RESERVED);
-        let handle = self.hovered && !expanded;
-        let accent: Hsla = rgb(ACCENT).into();
-        let transcribing = self.panel.phase == Phase::Transcribing;
-        let amplitude = if self.panel.phase == Phase::Recording {
-            self.panel.amplitude
+        let radius = if expanded {
+            px(EXPANDED_RADIUS)
         } else {
-            0.
+            px(COMPACT_HEIGHT / 2.)
         };
-        let stop = div()
-            .id("dictation-done")
-            .a11y_button(if transcribing {
-                "Finishing dictation"
-            } else {
-                "Stop dictation"
-            })
-            .a11y_disabled(transcribing)
-            .w(px(STOP_WIDTH))
-            .h(px(ICON_SIZE))
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(if self.stop_hovered {
-                accent.opacity(0.18)
-            } else {
-                palette.control
-            })
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                this.stop_hovered = *hovered;
-                cx.notify();
-            }))
-            .when(!transcribing, |stop| {
-                stop.cursor_pointer()
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(BarEvent::Finish)))
-            })
-            .map(|stop| {
-                if transcribing {
-                    stop.child(spinner("dictation-finishing", 16., palette.content))
-                } else if self.stop_hovered {
-                    stop.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .text_color(accent)
-                            .child(div().size(px(9.)).bg(accent))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Done"),
-                            ),
-                    )
-                } else {
-                    stop.child(dancing_bars("dictation-bars", amplitude, accent))
-                }
-            });
-        let controls = div()
-            .absolute()
-            .left((width - px(controls_width(true))) / 2.)
-            .top(body - px(COMPACT_HEIGHT))
-            .w(px(controls_width(true)))
-            .h(px(COMPACT_HEIGHT))
-            .flex()
-            .items_center()
-            .child(stop)
-            .child(
-                div()
-                    .id("dictation-expand")
-                    .a11y_button(if expanded { "Collapse" } else { "Expand" })
-                    .aria_expanded(expanded)
-                    .size(px(ICON_SIZE))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .hover(|style| style.bg(palette.control))
-                    .child(icon(
-                        if expanded {
-                            "meeting/ArrowShrinkIcon.svg"
-                        } else {
-                            "meeting/ArrowExpandIcon.svg"
-                        },
-                        14.,
-                        palette.content,
-                    ))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(BarEvent::ToggleExpanded))),
-            );
-        let bar_height = body + if handle { px(HANDLE_RESERVED) } else { px(0.) };
+        let controls = self.controls(&style, cx);
         div()
             .id("dictation-bar")
             .a11y_group(gpui::Role::Toolbar, "Dictation")
             .size_full()
             .relative()
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                this.hovered = *hovered;
-                cx.notify();
-            }))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
             .child(
                 div()
@@ -317,47 +398,51 @@ impl Render for DictationBar {
                     .left(px(INSET))
                     .bottom(px(INSET))
                     .w(width)
-                    .h(bar_height)
+                    .h(body)
                     .overflow_hidden()
-                    .bg(if handle {
-                        palette.envelope
-                    } else {
-                        palette.surface
-                    })
-                    .border(px(0.5))
-                    .border_color(palette.outer)
+                    .rounded(radius)
+                    .bg(style.surface)
+                    .border(px(1.))
+                    .border_color(style.border)
+                    .shadow_lg()
                     .child(
+                        // A faint top highlight, so the dark capsule reads on dark wallpapers.
                         div()
                             .absolute()
                             .top(px(1.))
                             .left(px(1.))
                             .right(px(1.))
                             .bottom(px(1.))
-                            .border(px(0.5))
-                            .border_color(palette.inner),
+                            .rounded(radius - px(1.))
+                            .border_t(px(1.))
+                            .border_color(style.highlight),
                     )
-                    .when(handle, |bar| bar.child(hover_handle(palette.dots)))
+                    .when(expanded, |view| {
+                        view.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .w(width)
+                                .h(body - px(COMPACT_HEIGHT))
+                                .child(self.expanded_panel(
+                                    style.content,
+                                    (style.chip, style.border),
+                                    cx,
+                                )),
+                        )
+                    })
                     .child(
                         div()
                             .absolute()
                             .left_0()
+                            .right_0()
                             .bottom_0()
-                            .w(width)
-                            .h(body)
-                            .when(expanded, |view| {
-                                view.child(
-                                    div()
-                                        .absolute()
-                                        .top_0()
-                                        .left_0()
-                                        .w(width)
-                                        .h(body - px(COMPACT_HEIGHT))
-                                        .child(self.expanded_panel(
-                                            palette.content,
-                                            (palette.chip, palette.chip_stroke),
-                                            cx,
-                                        )),
-                                )
+                            .h(px(COMPACT_HEIGHT))
+                            .flex()
+                            .justify_center()
+                            .when(expanded, |row| {
+                                row.border_t(px(1.)).border_color(style.highlight)
                             })
                             .child(controls),
                     ),

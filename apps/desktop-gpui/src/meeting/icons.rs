@@ -23,11 +23,13 @@ const ICONS: &[(&str, &[u8])] = &[
         "AudioWaveformIcon",
         include_bytes!("icons/AudioWaveformIcon.svg"),
     ),
+    ("Cancel01Icon", include_bytes!("icons/Cancel01Icon.svg")),
     ("FolderOpenIcon", include_bytes!("icons/FolderOpenIcon.svg")),
     ("PauseIcon", include_bytes!("icons/PauseIcon.svg")),
     ("PlayIcon", include_bytes!("icons/PlayIcon.svg")),
     ("RefreshIcon", include_bytes!("icons/RefreshIcon.svg")),
     ("SquareIcon", include_bytes!("icons/SquareIcon.svg")),
+    ("Tick02Icon", include_bytes!("icons/Tick02Icon.svg")),
 ];
 
 pub fn load(path: &str) -> Option<&'static [u8]> {

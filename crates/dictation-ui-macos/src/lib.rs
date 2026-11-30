@@ -2,6 +2,7 @@ use serde::Deserialize;
 use swift_rs::{Bool, Float, Int, SRString, swift};
 
 swift!(fn _capture_dictation_target() -> SRString);
+swift!(fn _dictation_accessibility_pane() -> SRString);
 swift!(fn _insert_dictation_text(target: &SRString, text: &SRString) -> SRString);
 swift!(fn _dictation_target_focused(target: &SRString) -> Bool);
 swift!(fn _dictation_target_read(target: &SRString, window: Int) -> SRString);
@@ -20,6 +21,11 @@ swift!(fn _dictation_set_output_level(device: &SRString, volume: Float) -> Bool)
 pub fn capture_target() -> Result<String, String> {
     let value = unsafe { _capture_dictation_target() }.to_string();
     value.strip_prefix("ok:").map(str::to_owned).ok_or(value)
+}
+
+/// The System Settings privacy pane that grants Accessibility; renamed in macOS 27.
+pub fn accessibility_pane() -> String {
+    unsafe { _dictation_accessibility_pane() }.to_string()
 }
 
 pub fn insert_text(target: &str, text: &str) -> Result<(), String> {

@@ -194,7 +194,10 @@ fn accessibility(request: bool) -> Status {
     if granted {
         Status::Granted
     } else {
-        Status::Denied("Enable Anarlog in Privacy & Security → Accessibility".into())
+        Status::Denied(format!(
+            "Enable Anarlog in Privacy & Security → {}",
+            anlg_dictation_ui_macos::accessibility_pane()
+        ))
     }
 }
 

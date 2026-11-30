@@ -108,19 +108,21 @@ struct CoreAudioListeners {
     device_listener_data: Option<Box<ListenerData>>,
     system_listener_data: Option<Box<ListenerData>>,
     system_listener_registered: bool,
+    /// Every device carrying our running-state listener. Input use is watched on all of them,
+    /// not just the default input, because call apps can capture from any microphone.
+    registered_devices: Vec<ca::Device>,
+    /// A device could not take a listener, so its state changes only show up by polling.
+    listener_gaps: bool,
     generation: ListenerGeneration,
 }
 
 impl CoreAudioListeners {
     fn new(ctx: SharedContext, generation: ListenerGeneration) -> Self {
-        let mut device_listener_data = Box::new(ListenerData {
+        let device_listener_data = Box::new(ListenerData {
             ctx: ctx.clone_shared(),
-            device_listener_ptr: std::ptr::null_mut(),
         });
-        let device_listener_ptr = (&mut *device_listener_data as *mut ListenerData).cast::<()>();
         let system_listener_data = Box::new(ListenerData {
             ctx: ctx.clone_shared(),
-            device_listener_ptr,
         });
 
         let mut listeners = Self {
@@ -128,6 +130,8 @@ impl CoreAudioListeners {
             device_listener_data: Some(device_listener_data),
             system_listener_data: Some(system_listener_data),
             system_listener_registered: false,
+            registered_devices: Vec::new(),
+            listener_gaps: false,
             generation,
         };
         listeners.register();
@@ -151,11 +155,7 @@ impl CoreAudioListeners {
     fn register(&mut self) {
         let system_listener_ptr = self.system_listener_ptr();
         self.system_listener_registered = ca::System::OBJ
-            .add_prop_listener(
-                &ca::PropSelector::HW_DEFAULT_INPUT_DEVICE.global_addr(),
-                system_listener,
-                system_listener_ptr,
-            )
+            .add_prop_listener(&device::HW_DEVICES, system_listener, system_listener_ptr)
             .is_ok();
 
         if self.system_listener_registered {
@@ -165,42 +165,101 @@ impl CoreAudioListeners {
             tracing::error!("adding_system_listener_failed");
         }
 
-        match ca::System::default_input_device() {
-            Ok(device) => {
-                let mic_in_use = device::is_mic_running(&device);
-                let device_listener_ptr = self.device_listener_ptr();
-                match device.add_prop_listener(
-                    &DEVICE_IS_RUNNING_SOMEWHERE,
-                    device_listener,
-                    device_listener_ptr,
-                ) {
-                    Ok(()) => {
-                        tracing::info!("adding_device_listener_success");
+        self.sync_devices();
+        self.refresh_state(true);
+    }
 
-                        let mut device_guard = self
-                            .ctx
-                            .current_device
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        *device_guard = Some(device);
-                        drop(device_guard);
-                        if let Some(mic_in_use) = mic_in_use {
-                            self.ctx.seed_running_state(mic_in_use);
-                        } else {
-                            self.ctx.enable_polling_fallback();
-                        }
-                    }
-                    Err(error) => {
-                        self.ctx.enable_polling_fallback();
-                        tracing::error!(
-                            ?error,
-                            tags.error.code = error.status().0,
-                            "adding_device_listener_failed"
-                        );
-                    }
+    /// Puts a running-state listener on every listed device and drops listeners from devices
+    /// that disappeared.
+    fn sync_devices(&mut self) {
+        let current = match device::all_devices() {
+            Ok(devices) => devices,
+            Err(error) => {
+                self.listener_gaps = true;
+                tracing::error!(
+                    ?error,
+                    tags.error.code = error.status().0,
+                    "listing_audio_devices_failed"
+                );
+                return;
+            }
+        };
+
+        let device_listener_ptr = self.device_listener_ptr();
+        let mut registered = Vec::with_capacity(current.len());
+        for device in std::mem::take(&mut self.registered_devices) {
+            if current.contains(&device) {
+                registered.push(device);
+                continue;
+            }
+            if let Err(error) = device.remove_prop_listener(
+                &DEVICE_IS_RUNNING_SOMEWHERE,
+                device_listener,
+                device_listener_ptr,
+            ) {
+                // A disconnected device no longer has an AudioObject to unregister. Retain the
+                // callback context at shutdown even when this cleanup is expected.
+                if error == ca::hardware_err::BAD_OBJ {
+                    tracing::debug!("removed_input_device_already_gone");
+                } else {
+                    tracing::error!(
+                        ?error,
+                        tags.error.code = error.status().0,
+                        "removing_device_listener_failed"
+                    );
+                }
+                self.ctx.require_device_listener_context_retention();
+            }
+        }
+
+        let mut listener_gaps = false;
+        for device in current {
+            if registered.contains(&device) {
+                continue;
+            }
+            match device.add_prop_listener(
+                &DEVICE_IS_RUNNING_SOMEWHERE,
+                device_listener,
+                device_listener_ptr,
+            ) {
+                Ok(()) => registered.push(device),
+                Err(error) => {
+                    listener_gaps = true;
+                    tracing::warn!(
+                        ?error,
+                        tags.error.code = error.status().0,
+                        device = device.0.0,
+                        "adding_device_listener_failed"
+                    );
                 }
             }
-            Err(_) => tracing::warn!("no_default_input_device_found"),
+        }
+
+        tracing::info!(devices = registered.len(), "device_listeners_synced");
+        self.registered_devices = registered;
+        self.listener_gaps = listener_gaps;
+    }
+
+    /// Re-reads whether any input device is running and feeds the combined state to the
+    /// debounced event logic.
+    fn refresh_state(&mut self, seed: bool) {
+        match device::any_input_device_running() {
+            Some(running) => {
+                if self.listener_gaps {
+                    self.ctx.enable_polling_fallback();
+                } else {
+                    self.ctx.disable_polling_fallback();
+                }
+                if seed {
+                    self.ctx.seed_running_state(running);
+                } else {
+                    self.ctx.handle_mic_change(running);
+                }
+            }
+            None => {
+                self.ctx.enable_polling_fallback();
+                tracing::warn!("no_readable_input_device_found");
+            }
         }
     }
 }
@@ -212,7 +271,7 @@ impl Drop for CoreAudioListeners {
         let system_unregister_failed = if self.system_listener_registered {
             let system_listener_ptr = self.system_listener_ptr();
             match ca::System::OBJ.remove_prop_listener(
-                &ca::PropSelector::HW_DEFAULT_INPUT_DEVICE.global_addr(),
+                &device::HW_DEVICES,
                 system_listener,
                 system_listener_ptr,
             ) {
@@ -226,28 +285,18 @@ impl Drop for CoreAudioListeners {
             false
         };
 
-        let registered_device = self
-            .ctx
-            .current_device
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        let device_unregister_failed = if let Some(device) = registered_device {
-            let device_listener_ptr = self.device_listener_ptr();
-            match device.remove_prop_listener(
+        let device_listener_ptr = self.device_listener_ptr();
+        let mut device_unregister_failed = false;
+        for device in std::mem::take(&mut self.registered_devices) {
+            if let Err(error) = device.remove_prop_listener(
                 &DEVICE_IS_RUNNING_SOMEWHERE,
                 device_listener,
                 device_listener_ptr,
             ) {
-                Ok(()) => false,
-                Err(error) => {
-                    tracing::error!(?error, "removing_device_listener_failed_retaining_context");
-                    true
-                }
+                tracing::error!(?error, "removing_device_listener_failed_retaining_context");
+                device_unregister_failed = true;
             }
-        } else {
-            false
-        };
+        }
 
         let retention = listener_retention(
             system_unregister_failed,
@@ -346,12 +395,20 @@ impl crate::Observer for Detector {
             .spawn(move || {
                 let generation = ListenerGeneration::new();
                 let ctx = SharedContext::with_worker_signal(f, context_signal_tx);
-                let _listeners = CoreAudioListeners::new(ctx.clone_shared(), generation);
+                let mut listeners = CoreAudioListeners::new(ctx.clone_shared(), generation);
                 let mut last_app_poll = std::time::Instant::now();
 
                 loop {
                     if thread_shutdown.load(Ordering::SeqCst) {
                         break;
+                    }
+                    let resync = ctx.take_device_resync();
+                    let refresh = ctx.take_state_refresh();
+                    if resync {
+                        listeners.sync_devices();
+                    }
+                    if resync || refresh {
+                        listeners.refresh_state(false);
                     }
                     ctx.flush_pending_mic_change();
                     if ctx.app_polling_active() && last_app_poll.elapsed() >= POLL_INTERVAL {

@@ -1,15 +1,18 @@
 //! Sidebar chrome ported from `main/sidebar-timeline-chrome.tsx` and
-//! `sidebar/note-filter-menu.tsx`: the timeline header row (toggle, search, new note and the
-//! sort menu) and the toggle that stays visible while the sidebar is collapsed.
+//! `sidebar/note-filter-menu.tsx`: the timeline header row (toggle, search and the sort menu),
+//! the Granola-style "New note" button with Home / Chat entries, the Settings footer, and the
+//! toggle that stays visible while the sidebar is collapsed.
 
 use gpui::{
     AnyElement, Context, KeyDownEvent, Window, anchored, deferred, div, prelude::*, px, svg,
 };
 
 use super::{
-    shell::WorkspaceView,
+    navigation::Route,
+    shell::{Navigate, WorkspaceView},
     timeline::{Grouping, Ordering, View},
 };
+use crate::chat::state::ChatEvent;
 use crate::ui::a11y::Accessible;
 use crate::ui::theme::{Theme, theme};
 
@@ -129,6 +132,47 @@ fn chrome_button(
         )
 }
 
+/// A sidebar navigation row (icon + label) styled like the timeline rows.
+fn nav_item(
+    id: &'static str,
+    icon: &'static str,
+    label: &'static str,
+    active: bool,
+    colors: Theme,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .group(id)
+        .a11y_button(label)
+        .w_full()
+        .h(px(32.))
+        .px_3()
+        .flex()
+        .items_center()
+        .gap_2()
+        .text_sm()
+        .line_height(px(20.))
+        .text_color(colors.foreground)
+        .cursor_pointer()
+        .when(active, |item| item.bg(colors.accent))
+        .when(!active, |item| {
+            item.hover(|style| style.bg(colors.accent.opacity(0.5)))
+        })
+        .child(
+            svg()
+                .path(icon)
+                .size(px(16.))
+                .flex_shrink_0()
+                .text_color(if active {
+                    colors.foreground
+                } else {
+                    colors.muted_foreground
+                })
+                .group_hover(id, |style| style.text_color(colors.foreground)),
+        )
+        .child(div().flex_1().min_w_0().truncate().child(label))
+}
+
 fn menu_item(
     id: impl Into<gpui::ElementId>,
     highlighted: bool,
@@ -206,11 +250,6 @@ impl WorkspaceView {
                             ),
                     )
                     .child(
-                        chrome_button("new-note", "NoteEditIcon.svg", 15., false, colors)
-                            .a11y_button("New note")
-                            .on_click(cx.listener(|this, _, _, cx| this.create(false, cx))),
-                    )
-                    .child(
                         chrome_button(
                             "sort-notes",
                             if filtered {
@@ -242,6 +281,124 @@ impl WorkspaceView {
                         }),
                     ),
             )
+    }
+
+    /// The prominent "New note" button and the Home / Chat entries above the timeline.
+    pub(super) fn sidebar_nav(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let colors = theme(window);
+        let shortcut = if cfg!(target_os = "macos") {
+            "⌘N"
+        } else {
+            "Ctrl N"
+        };
+        let home = self.current_route() == Route::Empty;
+        let chat = self.chat.read(cx).is_open();
+        div()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(
+                div().pr_1().pb_1().child(
+                    div()
+                        .id("new-note")
+                        .a11y_button("New note")
+                        .aria_keyshortcuts(shortcut)
+                        .w_full()
+                        .h(px(32.))
+                        .px_3()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .bg(colors.primary)
+                        .text_color(colors.primary_foreground)
+                        .text_sm()
+                        .line_height(px(20.))
+                        .font_weight(crate::ui::theme::MEDIUM)
+                        .shadow_xs()
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(colors.primary.opacity(0.9)))
+                        .on_click(cx.listener(|this, _, _, cx| this.create(false, cx)))
+                        .child(
+                            svg()
+                                .path("NoteEditIcon.svg")
+                                .size(px(16.))
+                                .flex_shrink_0()
+                                .text_color(colors.primary_foreground),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().child("New note"))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(colors.primary_foreground.opacity(0.6))
+                                .child(shortcut),
+                        ),
+                ),
+            )
+            .child(
+                nav_item(
+                    "sidebar-home",
+                    "catalog/House01Icon.svg",
+                    "Home",
+                    home,
+                    colors,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.go_home(cx))),
+            )
+            .child(
+                nav_item(
+                    "sidebar-chat",
+                    "chat/MessageCircleIcon.svg",
+                    "Chat",
+                    chat,
+                    colors,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if !this.chat.read(cx).is_open() {
+                        this.chat
+                            .update(cx, |chat, cx| chat.event(ChatEvent::Open, window, cx));
+                    }
+                })),
+            )
+    }
+
+    /// The Settings entry pinned to the bottom of the sidebar; opens the same settings as the
+    /// app menu and ⌘,.
+    pub(super) fn sidebar_footer(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let colors = theme(window);
+        div()
+            .flex_shrink_0()
+            .pt_1()
+            .pb_1()
+            .border_t_1()
+            .border_color(colors.border)
+            .child(
+                nav_item(
+                    "sidebar-settings",
+                    "catalog/Settings02Icon.svg",
+                    "Settings",
+                    false,
+                    colors,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.navigate(Navigate::Open(Route::settings("app"), false), cx)
+                })),
+            )
+    }
+
+    /// Shows the home (empty) tab, reusing an open one when there is one.
+    pub(super) fn go_home(&mut self, cx: &mut Context<Self>) {
+        if let Some(home) = self
+            .navigation
+            .tabs
+            .iter()
+            .find(|tab| tab.route == Route::Empty)
+        {
+            self.navigate(Navigate::Select(home.slot), cx);
+        } else {
+            self.navigate(Navigate::Open(Route::Empty, false), cx);
+        }
     }
 
     fn sort_menu(

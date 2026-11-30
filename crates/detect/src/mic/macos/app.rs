@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use crate::{DetectEvent, InstalledApp};
 
-use super::device::is_mic_running;
+use super::device::any_input_device_running;
 use super::state::SharedContext;
 
 fn diff_apps(
@@ -36,8 +36,7 @@ pub(super) fn poll_apps(ctx: &SharedContext) {
         return;
     };
     if ctx.polling_fallback_active()
-        && let Ok(device) = cidre::core_audio::System::default_input_device()
-        && let Some(mic_in_use) = is_mic_running(&device)
+        && let Some(mic_in_use) = any_input_device_running()
         && ctx.sync_polling_fallback_state(mic_in_use, current_apps.clone())
     {
         return;

@@ -1541,6 +1541,14 @@ impl PreferencesView {
                         true,
                         &colors,
                         cx,
+                    ))
+                    .child(self.switch_row(
+                        "auto_title_meetings",
+                        "Name untitled meetings with AI",
+                        Some("After the summary is ready. Calendar and typed titles are kept."),
+                        true,
+                        &colors,
+                        cx,
                     )),
             )
             .child(

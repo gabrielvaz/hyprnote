@@ -600,8 +600,9 @@ impl AutomationsView {
         }
         let reply = if let TargetList::NotionDirect(query) = &kind {
             let query = query.as_ref().map(|query| query.to_string());
-            self.runtime
-                .submit(move |_| async move { crate::workspace::notion_direct::search(query).await })
+            self.runtime.submit(move |_| async move {
+                crate::workspace::notion_direct::search(query).await
+            })
         } else {
             let Some(client) = self.client.clone() else {
                 return;

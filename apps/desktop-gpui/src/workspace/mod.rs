@@ -1,6 +1,5 @@
 pub mod assets;
 pub mod automation_runner;
-pub mod notion_direct;
 pub mod automations;
 pub mod calendar;
 pub mod calendar_accounts;
@@ -21,6 +20,7 @@ pub mod mutations;
 pub mod navigation;
 mod note_lock;
 pub mod notes;
+pub mod notion_direct;
 mod open_note;
 #[cfg(test)]
 mod persistence_tests;

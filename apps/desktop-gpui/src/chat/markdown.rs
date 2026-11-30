@@ -7,12 +7,13 @@ use std::{cell::RefCell, ops::Range, path::PathBuf, rc::Rc};
 use gpui::{
     AnyElement, ClipboardItem, FontStyle, FontWeight, HighlightStyle, InteractiveText, MouseButton,
     Pixels, Point, SharedString, StrikethroughStyle, StyledText, TextLayout, UnderlineStyle,
-    WeakEntity, Window, anchored, canvas, deferred, div, fill, point, prelude::*, px, size, svg,
+    WeakEntity, Window, anchored, canvas, deferred, div, prelude::*, px, svg,
 };
 use serde_json::Value;
 
 use super::ChatView;
 use crate::ui::a11y::Accessible;
+use crate::ui::selection::paint_selection;
 use crate::ui::theme::Theme;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -242,20 +243,7 @@ pub enum TableMenu {
     Download,
 }
 
-/// A point in the rendered messages: a text element's key and a byte in its text.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Caret {
-    pub key: SharedString,
-    pub byte: usize,
-}
-
-/// A text element as last painted, in document order.
-#[derive(Clone)]
-pub struct Painted {
-    pub key: SharedString,
-    pub text: SharedString,
-    pub layout: TextLayout,
-}
+pub use crate::ui::selection::{Caret, Painted};
 
 /// Message interactions Streamdown provides in the browser: dragging a text selection across
 /// blocks, the table copy/download menus and the fullscreen table.
@@ -278,37 +266,7 @@ impl Interaction {
     }
 
     fn caret_at(&self, position: Point<Pixels>, nearest: bool) -> Option<Caret> {
-        let texts = self.texts.borrow();
-        let inside = texts.iter().find(|painted| {
-            let bounds = painted.layout.bounds();
-            bounds.contains(&position)
-        });
-        let painted = inside.or_else(|| {
-            nearest
-                .then(|| {
-                    texts.iter().min_by(|a, b| {
-                        let distance = |painted: &Painted| {
-                            let bounds = painted.layout.bounds();
-                            let y = f32::from(position.y);
-                            if y < f32::from(bounds.top()) {
-                                f32::from(bounds.top()) - y
-                            } else {
-                                (y - f32::from(bounds.bottom())).max(0.)
-                            }
-                        };
-                        distance(a).total_cmp(&distance(b))
-                    })
-                })
-                .flatten()
-        })?;
-        let byte = painted
-            .layout
-            .index_for_position(position)
-            .unwrap_or_else(|byte| byte);
-        Some(Caret {
-            key: painted.key.clone(),
-            byte,
-        })
+        crate::ui::selection::caret_at(&self.texts.borrow(), position, nearest)
     }
 
     /// Starts a selection at a pressed point; false when it is not over message text.
@@ -338,32 +296,27 @@ impl Interaction {
 
     /// The selected text, element by element in document order.
     pub fn selected_text(&self) -> Option<String> {
-        let (anchor, head) = self.selection.as_ref()?;
+        let selection = self.selection.as_ref()?;
         let texts = self.texts.borrow();
-        let index = |caret: &Caret| texts.iter().position(|painted| painted.key == caret.key);
-        let (a, b) = (index(anchor)?, index(head)?);
-        let ((start, from), (end, to)) = if (a, anchor.byte) <= (b, head.byte) {
-            ((a, anchor.byte), (b, head.byte))
-        } else {
-            ((b, head.byte), (a, anchor.byte))
-        };
-        let parts = texts[start..=end]
+        let keys: Vec<(SharedString, usize)> = texts
             .iter()
-            .enumerate()
-            .map(|(offset, painted)| {
-                let text = painted.text.as_ref();
-                let first = if offset == 0 { from.min(text.len()) } else { 0 };
-                let last = if start + offset == end {
-                    to.min(text.len())
-                } else {
-                    text.len()
-                };
-                text.get(first..last.max(first))
+            .map(|painted| (painted.key.clone(), painted.text.len()))
+            .collect();
+        let ranges = crate::ui::selection::selected_ranges(&keys, selection);
+        if ranges.is_empty() {
+            return None;
+        }
+        let text = ranges
+            .into_iter()
+            .map(|(index, range)| {
+                texts[index]
+                    .text
+                    .get(range)
                     .unwrap_or_default()
                     .replace(CODE_PAD, "")
             })
-            .collect::<Vec<_>>();
-        let text = parts.join("\n");
+            .collect::<Vec<_>>()
+            .join("\n");
         (!text.is_empty()).then_some(text)
     }
 }
@@ -1046,54 +999,6 @@ fn text_element(text: &Inline, style: &Style, id: &str) -> AnyElement {
         )
         .child(element.0)
         .into_any_element()
-}
-
-/// The webview's text selection colour as shipping renders it.
-const SELECTION: u32 = 0xafd3fa;
-
-/// Paints this element's share of the selection; elements painted earlier come first.
-fn paint_selection(
-    earlier: &[Painted],
-    key: &SharedString,
-    layout: &TextLayout,
-    selection: Option<&(Caret, Caret)>,
-    window: &mut Window,
-) {
-    let Some((anchor, head)) = selection else {
-        return;
-    };
-    let seen = |caret: &Caret| earlier.iter().any(|painted| painted.key == caret.key);
-    let len = layout.len();
-    let range = match (anchor.key == *key, head.key == *key) {
-        (true, true) => anchor.byte.min(head.byte)..anchor.byte.max(head.byte),
-        (true, false) if seen(head) => 0..anchor.byte,
-        (true, false) => anchor.byte..len,
-        (false, true) if seen(anchor) => 0..head.byte,
-        (false, true) => head.byte..len,
-        (false, false) if seen(anchor) != seen(head) => 0..len,
-        _ => return,
-    };
-    if range.is_empty() {
-        return;
-    }
-    let (Some(a), Some(b)) = (
-        layout.position_for_index(range.start),
-        layout.position_for_index(range.end.min(len)),
-    ) else {
-        return;
-    };
-    let height = layout.line_height();
-    let bounds = layout.bounds();
-    let mut y = a.y;
-    while y <= b.y {
-        let left = if y == a.y { a.x } else { bounds.left() };
-        let right = if y == b.y { b.x } else { bounds.right() };
-        window.paint_quad(fill(
-            gpui::Bounds::new(point(left, y), size((right - left).max(px(1.)), height)),
-            gpui::rgb(SELECTION),
-        ));
-        y += height;
-    }
 }
 
 fn styled_text(text: &Inline, style: &Style, id: &str) -> (AnyElement, TextLayout) {

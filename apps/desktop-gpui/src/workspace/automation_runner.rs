@@ -467,6 +467,55 @@ pub fn allow_retry(
     })
 }
 
+/// Unlocked fork: prefixes a direct Notion step's error, which [`notices`] recognizes.
+pub const NOTION_ERROR: &str = "Notion: ";
+
+/// What one automation result tells the user.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// A Notion page was created at this URL.
+    NotionSaved(String),
+    /// The Notion step failed for this reason.
+    NotionFailed(String),
+    /// Any other result, shown as before.
+    Other(String),
+}
+
+fn is_notion_url(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !text.contains(char::is_whitespace)
+        && ["notion.so", "notion.site"]
+            .iter()
+            .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+}
+
+/// Splits a starter's or workflow's result (step details joined with " · ", or a failure)
+/// into notices, so Notion deliveries read as a sentence with a link instead of a bare URL.
+pub fn notices(message: &str) -> Vec<Notice> {
+    if let Some((_, reason)) = message.split_once(NOTION_ERROR) {
+        // A workflow's failure continues with the steps it had completed.
+        let reason = reason.split(". Completed:").next().unwrap_or(reason);
+        let reason = reason.trim().trim_end_matches('.').trim();
+        return vec![Notice::NotionFailed(reason.to_owned())];
+    }
+    let mut notices = Vec::new();
+    let mut other = Vec::new();
+    for part in message.split(" · ") {
+        if is_notion_url(part.trim()) {
+            notices.push(Notice::NotionSaved(part.trim().to_owned()));
+        } else if !part.trim().is_empty() {
+            other.push(part);
+        }
+    }
+    if !other.is_empty() {
+        notices.push(Notice::Other(other.join(" · ")));
+    }
+    notices
+}
+
 /// Runs one step. `reserve` marks a starter's note delivered; it runs after every check that
 /// can fail without reaching the destination, so a signed-out or not-yet-ready run can retry.
 async fn execute_step(
@@ -486,14 +535,19 @@ async fn execute_step(
         }
     };
     // Unlocked fork: deliver straight to Notion with the user's integration token.
+    // Its errors carry `NOTION_ERROR`, so the run's notice can say the Notion save failed.
     if kind == "notion_update" && crate::product::account::UNLOCKED {
-        let target = step["target"]["id"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| failure("Choose a Notion page or database"))?;
-        super::notion_direct::prepare(target).await?;
-        reserve.await?;
-        return super::notion_direct::deliver(target, export).await;
+        return async {
+            let target = step["target"]["id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| failure("Choose a Notion page or database"))?;
+            super::notion_direct::prepare(target).await?;
+            reserve.await?;
+            super::notion_direct::deliver(target, export).await
+        }
+        .await
+        .map_err(|error| failure(format!("{NOTION_ERROR}{error}")));
     }
     let client = client.ok_or_else(|| failure("Sign in to run this automation"))?;
     let target = step["target"]["id"]
@@ -902,4 +956,95 @@ fn write_export(step: &Value, export: &MeetingExport) -> Result<String> {
         temporary.persist_noclobber(&path).map_err(failure)?;
     }
     Ok(path.to_string_lossy().into_owned())
+}
+
+/// The meeting's title as automation notices name it.
+pub async fn notice_title(runtime: &RuntimeHandle, session: SessionId) -> String {
+    let title = async {
+        runtime
+            .open_session(session, desktop_runtime::CancellationToken::new())?
+            .receive()
+            .await
+    }
+    .await
+    .map(|session| session.summary.title.trim().to_owned())
+    .unwrap_or_default();
+    if title.is_empty() {
+        "Untitled meeting".into()
+    } else {
+        title
+    }
+}
+
+/// Shows each automation result as a toast: Notion deliveries as "Meeting “…” saved to Notion"
+/// with an Open in Notion button, Notion failures as errors, anything else as before.
+pub fn show_notices(messages: &[String], title: &str, cx: &mut gpui::App) {
+    use crate::application::toasts::{self, Toast};
+    let mut other = Vec::new();
+    for message in messages {
+        for notice in notices(message) {
+            match notice {
+                Notice::NotionSaved(url) => toasts::show(
+                    Toast::success(format!("Meeting “{title}” saved to Notion"))
+                        .id(format!("notion-saved-{url}"))
+                        .duration(Duration::from_secs(10))
+                        .action("Open in Notion", move |_, cx| cx.open_url(&url)),
+                    cx,
+                ),
+                Notice::NotionFailed(reason) => toasts::show(
+                    Toast::error(format!("Couldn't save “{title}” to Notion"))
+                        .description(reason)
+                        .sticky(),
+                    cx,
+                ),
+                Notice::Other(text) => other.push(text),
+            }
+        }
+    }
+    if !other.is_empty() {
+        toasts::info(other.join(" · "), cx);
+    }
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::{NOTION_ERROR, Notice, notices};
+
+    #[test]
+    fn notion_urls_become_saved_notices() {
+        assert_eq!(
+            notices("https://www.notion.so/Weekly-sync-0123abcd"),
+            [Notice::NotionSaved(
+                "https://www.notion.so/Weekly-sync-0123abcd".into()
+            )]
+        );
+        assert_eq!(
+            notices("#eng · https://acme.notion.site/Page-1"),
+            [
+                Notice::NotionSaved("https://acme.notion.site/Page-1".into()),
+                Notice::Other("#eng".into())
+            ]
+        );
+        assert_eq!(
+            notices("https://evil.example/notion.so"),
+            [Notice::Other("https://evil.example/notion.so".into())]
+        );
+        assert_eq!(notices("notes.md"), [Notice::Other("notes.md".into())]);
+    }
+
+    #[test]
+    fn notion_errors_become_failed_notices() {
+        assert_eq!(
+            notices(&format!("{NOTION_ERROR}Notion rejected this token")),
+            [Notice::NotionFailed("Notion rejected this token".into())]
+        );
+        assert_eq!(
+            notices(&format!(
+                "Step 2: {NOTION_ERROR}The meeting has no content to send yet. Completed: #eng. Verify destinations before allowing a retry."
+            )),
+            [Notice::NotionFailed(
+                "The meeting has no content to send yet".into()
+            )]
+        );
+    }
 }

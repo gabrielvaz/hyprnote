@@ -785,6 +785,7 @@ impl Dictation {
                 match bar {
                     Some((handle, bar)) => {
                         let subscription = cx.subscribe(&bar, |this, _, event, cx| match event {
+                            BarEvent::Cancel => this.cancel(cx),
                             BarEvent::Finish => this.finish_now(cx),
                             BarEvent::ToggleExpanded => {
                                 if let Some(panel) = &mut this.panel {

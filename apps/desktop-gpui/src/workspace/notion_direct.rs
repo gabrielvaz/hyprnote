@@ -248,7 +248,10 @@ pub async fn deliver(target: &str, export: &MeetingExport) -> Result<String> {
             )
             .await?;
     }
-    Ok(page["url"].as_str().unwrap_or("Notion page").to_owned())
+    Ok(page["url"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("https://www.notion.so/{}", page_id.replace('-', ""))))
 }
 
 /// The exported Markdown without its first `# title`, which becomes the page title.
@@ -530,10 +533,9 @@ mod tests {
         let spans = blocks[0]["paragraph"]["rich_text"].as_array().unwrap();
         assert_eq!(spans.len(), 3);
         assert!(
-            spans
-                .iter()
-                .all(|span| span["text"]["content"].as_str().unwrap().chars().count()
-                    <= TEXT_LIMIT)
+            spans.iter().all(
+                |span| span["text"]["content"].as_str().unwrap().chars().count() <= TEXT_LIMIT
+            )
         );
     }
 
@@ -550,10 +552,12 @@ mod tests {
     #[test]
     fn labels_search_results() {
         let page = json!({"object":"page","id":"p","properties":{"Name":{"type":"title","title":[{"plain_text":"Notes"}]}}});
-        let database =
-            json!({"object":"database","id":"d","title":[{"plain_text":"Meetings"}]});
+        let database = json!({"object":"database","id":"d","title":[{"plain_text":"Meetings"}]});
         assert_eq!(choice(&page).unwrap().id.as_ref(), "page:p");
         assert_eq!(choice(&page).unwrap().name.as_ref(), "Notes · Page");
-        assert_eq!(choice(&database).unwrap().name.as_ref(), "Meetings · Database");
+        assert_eq!(
+            choice(&database).unwrap().name.as_ref(),
+            "Meetings · Database"
+        );
     }
 }

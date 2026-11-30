@@ -69,7 +69,10 @@ The patch is guarded by one constant, `UNLOCKED` in
    `unlocked-build` workflow run.
 2. Quit the official Anarlog and replace `/Applications/Anarlog.app` with this one. It keeps the
    same bundle identifier, so your notes, settings and downloaded models are reused.
-3. The build is ad-hoc signed, not notarized. Before the first launch, run:
+3. The build is signed with a self-signed certificate (or ad-hoc when the repository has no
+   `MACOS_SIGNING_P12_BASE64` / `MACOS_SIGNING_P12_PASSWORD` secrets), not notarized. A fixed
+   certificate keeps Accessibility, Calendar and Keychain permissions across updates; ad-hoc builds
+   lose them on every update. Before the first launch, run:
    `xattr -dr com.apple.quarantine /Applications/Anarlog.app`
 4. macOS asks again for microphone and system audio access, because the signature differs from the
    official app.

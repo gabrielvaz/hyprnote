@@ -453,6 +453,14 @@
     ],
     "default": false
   },
+  "auto_title_meetings": {
+    "type": "boolean",
+    "path": [
+      "ai",
+      "auto_title_meetings"
+    ],
+    "default": true
+  },
   "personalization_dictionary_terms": {
     "type": "string",
     "path": [
@@ -507,7 +515,7 @@
       "notification",
       "mic_active_threshold"
     ],
-    "default": 15
+    "default": 5
   },
   "current_llm_provider": {
     "type": "string",

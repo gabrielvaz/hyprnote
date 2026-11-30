@@ -589,6 +589,13 @@ fn main() {
             return;
         }
 
+        // Lets `cargo check`/tests run on a Mac without full Xcode; never set for real builds.
+        println!("cargo:rerun-if-env-changed=SONIQO_SKIP_NATIVE");
+        if env::var_os("SONIQO_SKIP_NATIVE").is_some() {
+            println!("cargo:warning=SONIQO_SKIP_NATIVE set: skipping the Soniqo Swift/Metal build");
+            return;
+        }
+
         // Only the MLX metallib step below needs the Metal compiler (SwiftPM
         // cannot build `.metal` files), but check the toolchain up front.
         // Otherwise a missing Metal Toolchain only surfaces after the

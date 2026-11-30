@@ -204,13 +204,18 @@ impl WorkspaceView {
                         Err(error) => error.to_string(),
                     });
                 }
-                Ok::<_, desktop_runtime::ServiceError>(messages.join(" · "))
+                Ok::<_, desktop_runtime::ServiceError>(messages)
             }
             .await;
+            let title = match &result {
+                Ok(messages) if !messages.is_empty() => {
+                    super::automation_runner::notice_title(&runtime, session).await
+                }
+                _ => String::new(),
+            };
             let _ = this.update(cx, |this, cx| match result {
-                Ok(message) if !message.is_empty() => crate::application::toasts::info(message, cx),
+                Ok(messages) => super::automation_runner::show_notices(&messages, &title, cx),
                 Err(error) => this.set_status(error.to_string(), cx),
-                _ => {}
             });
         })
         .detach();
@@ -1450,16 +1455,7 @@ impl WorkspaceView {
                 return;
             }
         }
-        if let Some(home) = self
-            .navigation
-            .tabs
-            .iter()
-            .find(|tab| tab.route == Route::Empty)
-        {
-            self.navigate(Navigate::Select(home.slot), cx);
-        } else {
-            self.navigate(Navigate::Open(Route::Empty, false), cx);
-        }
+        self.go_home(cx);
     }
 }
 

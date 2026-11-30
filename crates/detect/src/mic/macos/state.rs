@@ -91,7 +91,8 @@ impl DetectorState {
 
 pub(super) struct SharedContext {
     pub(super) callback: Arc<Mutex<crate::DetectCallback>>,
-    pub(super) current_device: Arc<Mutex<Option<cidre::core_audio::Device>>>,
+    state_refresh_requested: Arc<AtomicBool>,
+    device_resync_requested: Arc<AtomicBool>,
     pub(super) state: Arc<Mutex<DetectorState>>,
     pub(super) polling_active: Arc<AtomicBool>,
     polling_fallback_active: Arc<AtomicBool>,
@@ -120,7 +121,8 @@ impl SharedContext {
     ) -> Self {
         Self {
             callback: Arc::new(Mutex::new(callback)),
-            current_device: Arc::new(Mutex::new(None)),
+            state_refresh_requested: Arc::new(AtomicBool::new(false)),
+            device_resync_requested: Arc::new(AtomicBool::new(false)),
             state: Arc::new(Mutex::new(DetectorState::new())),
             polling_active: Arc::new(AtomicBool::new(false)),
             polling_fallback_active: Arc::new(AtomicBool::new(false)),
@@ -134,7 +136,8 @@ impl SharedContext {
     pub(super) fn clone_shared(&self) -> Self {
         Self {
             callback: self.callback.clone(),
-            current_device: self.current_device.clone(),
+            state_refresh_requested: self.state_refresh_requested.clone(),
+            device_resync_requested: self.device_resync_requested.clone(),
             state: self.state.clone(),
             polling_active: self.polling_active.clone(),
             polling_fallback_active: self.polling_fallback_active.clone(),
@@ -151,6 +154,26 @@ impl SharedContext {
         if let Some(worker_signal) = &self.worker_signal {
             let _ = worker_signal.try_send(WorkerSignal::Wake);
         }
+    }
+
+    /// A device's running state changed; the worker re-reads every input device.
+    pub(super) fn request_state_refresh(&self) {
+        self.state_refresh_requested.store(true, Ordering::SeqCst);
+        self.wake_worker();
+    }
+
+    /// The device list changed; the worker re-registers device listeners.
+    pub(super) fn request_device_resync(&self) {
+        self.device_resync_requested.store(true, Ordering::SeqCst);
+        self.wake_worker();
+    }
+
+    pub(super) fn take_state_refresh(&self) -> bool {
+        self.state_refresh_requested.swap(false, Ordering::SeqCst)
+    }
+
+    pub(super) fn take_device_resync(&self) -> bool {
+        self.device_resync_requested.swap(false, Ordering::SeqCst)
     }
 
     pub(super) fn deactivate_listener_callbacks(&self) {
@@ -584,6 +607,20 @@ mod tests {
         assert!(!ctx.sync_polling_fallback_state(true, Vec::new()));
         assert!(ctx.state.lock().unwrap().last_state);
         assert!(events.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn refresh_and_resync_requests_are_shared_and_consumed_once() {
+        let (ctx, _) = test_context();
+        let callback_ctx = ctx.clone_shared();
+
+        callback_ctx.request_state_refresh();
+        callback_ctx.request_device_resync();
+
+        assert!(ctx.take_state_refresh());
+        assert!(!ctx.take_state_refresh());
+        assert!(ctx.take_device_resync());
+        assert!(!ctx.take_device_resync());
     }
 
     #[test]

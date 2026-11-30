@@ -332,7 +332,10 @@ pub fn page(id: &str) -> Page {
 /// Unlocked fork: account, plan, referral and hosted-only (Teams, Cloud Sync) pages are left out of
 /// the settings sidebar and search. They stay in `PAGES` so existing routes still resolve.
 pub fn hidden(page: Page) -> bool {
-    matches!(page.id, "account" | "billing" | "referrals" | "team" | "sync")
+    matches!(
+        page.id,
+        "account" | "billing" | "referrals" | "team" | "sync"
+    )
 }
 
 pub fn matches(page: Page, query: &str) -> bool {

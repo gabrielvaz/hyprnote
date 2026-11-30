@@ -1,3 +1,4 @@
+mod auto_title;
 mod brief;
 mod event_contacts;
 mod export_modal;
@@ -1433,7 +1434,7 @@ impl NoteView {
 
     /// Takes the stored session after a write that moved its revision, so the next rename's
     /// conditional update does not report a conflict.
-    fn refresh_session(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_session(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.session_id().cloned() else {
             return;
         };

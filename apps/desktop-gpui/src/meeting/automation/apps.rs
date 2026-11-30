@@ -487,15 +487,45 @@ pub fn ignore_footer_text(apps: &[MicApp]) -> String {
     )
 }
 
-/// Shipping's `getMicDetectedNotificationTitle`.
+/// The prompt's title: an explicit ask to record, naming who or what the call is with when a
+/// nearby calendar event says so (shipping's `getMicDetectedNotificationTitle`, reworded).
 pub fn detected_title(event: Option<&NearbyEvent>) -> String {
+    const GENERIC: &str = "Record this meeting with Anarlog?";
     let Some(event) = event else {
-        return "Are you in a meeting?".into();
+        return GENERIC.into();
     };
-    match event.participant_names.as_slice() {
-        [one] => format!("Are you talking to {one} right now?"),
-        [one, two] => format!("Are you talking to {one} and {two} right now?"),
-        _ => format!("Are you in {} right now?", event.title),
+    let names: Vec<&str> = event
+        .participant_names
+        .iter()
+        .map(|name| name.trim())
+        .filter(|name| !name.is_empty())
+        .collect();
+    match names.as_slice() {
+        [one] => format!("Record your meeting with {one}?"),
+        [one, two] => format!("Record your meeting with {one} and {two}?"),
+        _ if !event.title.trim().is_empty() => {
+            format!("Record \u{201c}{}\u{201d}?", event.title.trim())
+        }
+        _ => GENERIC.into(),
+    }
+}
+
+/// The prompt's subtitle: which app holds the microphone.
+pub fn mic_in_use_text(apps: &[MicApp]) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for name in apps.iter().map(|app| display_name(app).trim().to_owned()) {
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    match names.as_slice() {
+        [] => "Your microphone is in use".into(),
+        [one] => format!("{one} is using your microphone"),
+        [one, two] => format!("{one} and {two} are using your microphone"),
+        [one, rest @ ..] => format!(
+            "{one} and {} other apps are using your microphone",
+            rest.len()
+        ),
     }
 }
 
