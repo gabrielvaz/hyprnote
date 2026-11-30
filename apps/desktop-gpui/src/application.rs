@@ -778,6 +778,12 @@ impl ApplicationView {
                     crate::telemetry::track("recording_completed", &[]);
                     lock::capture_ended(&session, cx);
                     crate::meeting::automation::capture_completed(cx);
+                    // Unlocked fork: the automatic summary (then AI title, then summary-ready
+                    // automations) once the final transcript is in; the setting is checked
+                    // when a note view claims it.
+                    let summary = session.clone();
+                    crate::meeting::upload::Uploads::global(cx)
+                        .update(cx, |uploads, cx| uploads.capture_finished(summary, cx));
                     self.workspace.update(cx, |workspace, cx| {
                         workspace.run_automations(
                             crate::workspace::automation_runner::Trigger::MeetingCompleted,

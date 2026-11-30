@@ -251,12 +251,15 @@ mod tests {
     fn live_language_support_by_provider_and_model() {
         let cases: &[(&str, &str, &[&str], bool)] = &[
             ("anarlog", "soniqo-parakeet-streaming", &["ko"], false),
+            // Parakeet-EOU-120M (streaming) is English-only; other languages go to batch.
             (
                 "anarlog",
                 "soniqo-parakeet-streaming",
-                &["fr"],
+                &["en"],
                 cfg!(all(target_os = "macos", target_arch = "aarch64")),
             ),
+            ("anarlog", "soniqo-parakeet-streaming", &["fr"], false),
+            ("soniqo", "soniqo-parakeet-streaming", &["pt-BR", "en"], false),
             ("anarlog", "cloud", &["ko"], true),
             ("hyprnote", "cloud", &["ko"], true),
         ];

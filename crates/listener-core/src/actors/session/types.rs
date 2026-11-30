@@ -226,6 +226,17 @@ mod tests {
                 "soniqo live rejected for unsupported language",
             ),
             (
+                anlg_transcribe_soniqo::LOCAL_BASE_URL,
+                "soniqo-parakeet-streaming",
+                TranscriptionMode::Live,
+                vec![
+                    "pt-BR".parse::<anlg_language::Language>().unwrap(),
+                    anlg_language::ISO639::En.into(),
+                ],
+                TranscriptionMode::Batch,
+                "soniqo live is English-only, Portuguese meetings go to batch",
+            ),
+            (
                 "https://api.openai.com/v1",
                 "gpt-live-transcribe",
                 TranscriptionMode::Live,

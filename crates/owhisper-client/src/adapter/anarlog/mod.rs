@@ -57,7 +57,12 @@ fn soniqo_language_support(
     let model = model?;
 
     match model {
-        "soniqo-parakeet-streaming" => Some(parakeet_language_support(languages)),
+        // Live: Parakeet-EOU-120M is English-only. Batch runs on Parakeet TDT v3.
+        "soniqo-parakeet-streaming" => Some(if live {
+            english_only_language_support(languages)
+        } else {
+            parakeet_language_support(languages)
+        }),
         "soniqo-parakeet-batch" => Some(if live {
             LanguageSupport::NotSupported
         } else {
@@ -71,6 +76,19 @@ fn soniqo_language_support(
             }
         }),
         _ => None,
+    }
+}
+
+fn english_only_language_support(languages: &[anlg_language::Language]) -> LanguageSupport {
+    if languages
+        .iter()
+        .all(|language| language.iso639() == anlg_language::ISO639::En)
+    {
+        LanguageSupport::Supported {
+            quality: LanguageQuality::NoData,
+        }
+    } else {
+        LanguageSupport::NotSupported
     }
 }
 

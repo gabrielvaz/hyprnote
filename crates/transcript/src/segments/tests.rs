@@ -345,7 +345,9 @@ fn partial_words_inherit_speaker_index_across_channels() {
 }
 
 #[test]
-fn overlapping_channels_produce_interleaved_segments() {
+fn overlapping_channels_keep_one_segment_per_speaker() {
+    // Crosstalk: each channel keeps talking while the other does. Interleaving by time
+    // used to start a new segment for every word.
     let finals = vec![
         fw("0", 0, 100, 0),
         fw("1", 50, 150, 1),
@@ -353,11 +355,122 @@ fn overlapping_channels_produce_interleaved_segments() {
         fw("3", 250, 350, 1),
     ];
     let result = build_segments(&finals, &[], &[], None);
-    assert_eq!(result.len(), 4);
+    assert_eq!(result.len(), 2);
     assert_eq!(result[0].key, key(0));
+    assert_eq!(texts(&result[0]), ["0", "2"]);
     assert_eq!(result[1].key, key(1));
-    assert_eq!(result[2].key, key(0));
-    assert_eq!(result[3].key, key(1));
+    assert_eq!(texts(&result[1]), ["1", "3"]);
+}
+
+/// Soniqo batch/recovery output: both channels are cut into the same fixed chunks and every
+/// word gets an evenly spaced 400 ms synthetic slot from the chunk start, so mic and system
+/// words land on identical timestamps. Seen in a real meeting as
+/// `Speaker 3: sem` / `Speaker 2: ele` / `Speaker 3: luiz,` / `Speaker 2: olhar` ...
+#[test]
+fn synthetic_identical_timestamps_across_channels_do_not_alternate() {
+    let mic = [
+        "porque",
+        "eu",
+        "estou",
+        "levando",
+        "em",
+        "consideracao,",
+        "e",
+        "eu",
+    ];
+    let remote = [
+        "trabalho",
+        "de",
+        "alguma",
+        "forma",
+        "pra",
+        "mexer,",
+        "certo?",
+        "Entao,",
+        "a",
+        "premissa.",
+    ];
+    let chunk_start = 119_686;
+    let mut finals = Vec::new();
+    for (index, text) in mic.iter().enumerate() {
+        let start = chunk_start + index as i64 * 400;
+        finals.push(FinalizedWord {
+            id: format!("mic-{index}"),
+            ..fw(text, start, start + 400, 0)
+        });
+    }
+    for (index, text) in remote.iter().enumerate() {
+        let start = chunk_start + index as i64 * 400;
+        finals.push(FinalizedWord {
+            id: format!("remote-{index}"),
+            ..fw_si(text, start, start + 400, 1, 0)
+        });
+    }
+
+    let result = build_segments(&finals, &[], &[], None);
+
+    assert_eq!(result.len(), 2, "{result:#?}");
+    assert_eq!(result[0].key, key(0));
+    assert_eq!(texts(&result[0]), mic);
+    assert_eq!(result[1].key, key_speaker(1, 0));
+    assert_eq!(texts(&result[1]), remote);
+}
+
+/// A live word without a speaker index lying across recovered (diarized) words of the same
+/// channel used to split that channel's speech into one-word segments too.
+#[test]
+fn index_less_word_spanning_diarized_words_does_not_fragment_them() {
+    let finals = vec![
+        fw_si("a", 85_286, 85_686, 1, 0),
+        fw_si("b", 85_686, 86_086, 1, 0),
+        fw("live", 85_908, 110_288, 1),
+        fw_si("c", 86_086, 86_486, 1, 0),
+        fw_si("d", 87_586, 87_986, 1, 0),
+        fw_si("e", 87_986, 88_386, 1, 0),
+    ];
+    let result = build_segments(&finals, &[], &[], None);
+    let diarized: Vec<_> = result
+        .iter()
+        .filter(|segment| segment.key == key_speaker(1, 0))
+        .collect();
+    assert_eq!(diarized.len(), 1, "{result:#?}");
+    assert_eq!(texts(diarized[0]), ["a", "b", "c", "d", "e"]);
+}
+
+#[test]
+fn genuine_turns_still_split_into_separate_segments() {
+    // B starts after A finished, and A resumes after B finished: real turn-taking.
+    let finals = vec![
+        fw("a1", 0, 400, 0),
+        fw("a2", 400, 800, 0),
+        fw("b1", 1_000, 1_400, 1),
+        fw("b2", 1_400, 1_800, 1),
+        fw("a3", 2_000, 2_400, 0),
+    ];
+    let result = build_segments(&finals, &[], &[], None);
+    assert_eq!(result.len(), 3);
+    assert_eq!(texts(&result[0]), ["a1", "a2"]);
+    assert_eq!(texts(&result[1]), ["b1", "b2"]);
+    assert_eq!(texts(&result[2]), ["a3"]);
+}
+
+#[test]
+fn speaker_resuming_after_crosstalk_ends_starts_a_new_segment() {
+    // B talks over the end of A, keeps going alone, then A answers: A's answer is a new turn.
+    let finals = vec![
+        fw("a1", 0, 400, 0),
+        fw("a2", 400, 800, 0),
+        fw("b1", 600, 1_000, 1),
+        fw("b2", 1_000, 1_400, 1),
+        fw("b3", 1_400, 1_800, 1),
+        fw("b4", 1_800, 2_200, 1),
+        fw("a3", 2_900, 3_300, 0),
+    ];
+    let result = build_segments(&finals, &[], &[], None);
+    assert_eq!(result.len(), 3, "{result:#?}");
+    assert_eq!(texts(&result[0]), ["a1", "a2"]);
+    assert_eq!(texts(&result[1]), ["b1", "b2", "b3", "b4"]);
+    assert_eq!(texts(&result[2]), ["a3"]);
 }
 
 #[test]

@@ -453,6 +453,14 @@
     ],
     "default": false
   },
+  "auto_summarize_meetings": {
+    "type": "boolean",
+    "path": [
+      "ai",
+      "auto_summarize_meetings"
+    ],
+    "default": true
+  },
   "auto_title_meetings": {
     "type": "boolean",
     "path": [

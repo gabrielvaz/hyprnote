@@ -44,7 +44,11 @@ fn language_support_per_model() {
 
     assert!(SoniqoModel::ParakeetStreaming.supports_language(&english));
     assert!(SoniqoModel::ParakeetBatch.supports_language(&english));
-    assert!(SoniqoModel::ParakeetStreaming.supports_language(&french));
+    assert!(!SoniqoModel::ParakeetStreaming.supports_language(&french));
+    let portuguese: anlg_language::Language = "pt-BR".parse().unwrap();
+    assert!(!SoniqoModel::ParakeetStreaming.supports_language(&portuguese));
+    assert!(SoniqoModel::ParakeetBatch.supports_language(&portuguese));
+    assert!(!SoniqoModel::ParakeetStreaming.supports_languages(&[portuguese, english.clone()]));
     assert!(SoniqoModel::ParakeetBatch.supports_language(&french));
     assert!(!SoniqoModel::ParakeetStreaming.supports_language(&korean));
     assert!(!SoniqoModel::ParakeetBatch.supports_language(&korean));

@@ -422,11 +422,26 @@ fn test_anarlog_cloud_adapter_supports_all_languages() {
 fn test_anarlog_soniqo_live_limits_parakeet_languages() {
     use anlg_language::ISO639::*;
 
+    let en: Vec<anlg_language::Language> = vec![En.into()];
     let fr: Vec<anlg_language::Language> = vec![Fr.into()];
     let ko: Vec<anlg_language::Language> = vec![Ko.into()];
+    let pt_en: Vec<anlg_language::Language> = vec![Pt.into(), En.into()];
 
+    // Parakeet-EOU-120M (the streaming model) is English-only.
     assert!(
-        AdapterKind::Anarlog.is_supported_languages_live(&fr, Some("soniqo-parakeet-streaming"))
+        AdapterKind::Anarlog.is_supported_languages_live(&en, Some("soniqo-parakeet-streaming"))
+    );
+    assert!(
+        !AdapterKind::Anarlog.is_supported_languages_live(&fr, Some("soniqo-parakeet-streaming"))
+    );
+    assert!(
+        !AdapterKind::Anarlog
+            .is_supported_languages_live(&pt_en, Some("soniqo-parakeet-streaming"))
+    );
+    // Its post-meeting batch pass runs on Parakeet TDT v3, which covers both.
+    assert!(
+        AdapterKind::Anarlog
+            .is_supported_languages_batch(&pt_en, Some("soniqo-parakeet-streaming"))
     );
     assert!(
         !AdapterKind::Anarlog.is_supported_languages_live(&ko, Some("soniqo-parakeet-streaming"))

@@ -661,6 +661,32 @@ fn merge(stored: &[RenderedTranscriptSegment], live: &[Arc<LiveTranscriptSegment
     merged
 }
 
+/// Unlocked fork: the transcript as the note shows it while recording (stored words merged
+/// with the live stream, partial words included) as `(speaker, start ms, text)` lines, so the
+/// chat can answer questions about a meeting that is still being recorded.
+pub(crate) fn live_lines(
+    stored: &[RenderedTranscriptSegment],
+    live: &[Arc<LiveTranscriptSegment>],
+) -> Vec<(String, i64, String)> {
+    merge(stored, live)
+        .into_iter()
+        .filter_map(|row| {
+            let text = if row.words.is_empty() {
+                normalize(&row.text)
+            } else {
+                normalize(
+                    &row.words
+                        .iter()
+                        .map(|word| word.text.trim())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                )
+            };
+            (!text.is_empty()).then(|| (row.label.to_string(), row.start_ms, text))
+        })
+        .collect()
+}
+
 type RowText = (
     String,
     Vec<(Range<usize>, HighlightStyle)>,

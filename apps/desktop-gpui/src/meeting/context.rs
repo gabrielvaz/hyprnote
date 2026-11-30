@@ -23,7 +23,10 @@ pub fn resolver(runtime: RuntimeHandle) -> ContextResolver {
         Box::pin(async move {
             match purpose {
                 ContextPurpose::Preview => {
-                    load_context(&runtime, session, SummaryRequest::Preview).await
+                    load_context(&runtime, session, SummaryRequest::Preview, None).await
+                }
+                ContextPurpose::Live(live) => {
+                    load_context(&runtime, session, SummaryRequest::Preview, Some(live)).await
                 }
                 ContextPurpose::Summarize => load(&runtime, session).await,
             }
@@ -39,6 +42,7 @@ pub async fn load(runtime: &RuntimeHandle, session: SessionId) -> Result<AiConte
             target: None,
             template: None,
         },
+        None,
     )
     .await
 }
@@ -56,6 +60,7 @@ pub async fn load_summary(
         runtime,
         session,
         SummaryRequest::Prepare { target, template },
+        None,
     )
     .await?
     .summary
@@ -92,6 +97,7 @@ async fn load_context(
     runtime: &RuntimeHandle,
     session: SessionId,
     request: SummaryRequest,
+    live: Option<Arc<[Arc<anlg_listener_core::LiveTranscriptSegment>]>>,
 ) -> Result<AiContext> {
     let settings = preferences(runtime).await?;
     let template_id = settings.text("selected_template_id");
@@ -100,24 +106,51 @@ async fn load_context(
         .load(session.clone(), CancellationToken::new())?
         .receive()
         .await?;
-    let transcript = Transcript {
-        started_at: transcripts
-            .transcripts
-            .iter()
-            .filter_map(|t| u64::try_from(t.started_at).ok())
-            .min(),
-        ended_at: None,
-        segments: transcripts
-            .segments
-            .iter()
-            .map(|segment| Segment {
-                speaker: segment.speaker_label.clone(),
-                text: segment.text.clone(),
-                start_ms: Some(segment.start_ms),
-            })
-            .collect(),
-        // Shipping marks "now" only while the session is recording; this context has no capture state yet.
-        now_ms: None,
+    let started_at = transcripts
+        .transcripts
+        .iter()
+        .filter_map(|t| u64::try_from(t.started_at).ok())
+        .min();
+    let transcript = match live {
+        // Unlocked fork: while recording, the transcript the note shows, marked "now".
+        Some(live) => {
+            let stored: Vec<_> = transcripts
+                .segments
+                .iter()
+                .map(|segment| (**segment).clone())
+                .collect();
+            Transcript {
+                started_at,
+                ended_at: None,
+                segments: crate::editor::transcript::live_lines(&stored, &live)
+                    .into_iter()
+                    .map(|(speaker, start_ms, text)| Segment {
+                        speaker,
+                        text,
+                        start_ms: Some(start_ms),
+                    })
+                    .collect(),
+                now_ms: started_at.and_then(|started| {
+                    let now = u64::try_from(chrono::Utc::now().timestamp_millis()).ok()?;
+                    i64::try_from(now.checked_sub(started)?).ok()
+                }),
+            }
+        }
+        None => Transcript {
+            started_at,
+            ended_at: None,
+            segments: transcripts
+                .segments
+                .iter()
+                .map(|segment| Segment {
+                    speaker: segment.speaker_label.clone(),
+                    text: segment.text.clone(),
+                    start_ms: Some(segment.start_ms),
+                })
+                .collect(),
+            // Shipping marks "now" only while the session is recording.
+            now_ms: None,
+        },
     };
     let language = Some(settings.text("ai_language")).filter(|s| !s.is_empty());
     let system = anlg_template_app::render(Template::ChatSystem(anlg_template_app::ChatSystem {

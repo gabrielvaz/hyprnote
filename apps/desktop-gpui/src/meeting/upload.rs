@@ -926,6 +926,13 @@ impl Uploads {
         self.summaries.remove(session)
     }
 
+    /// Unlocked fork: a live meeting's capture finished, final transcription included. Like an
+    /// upload, a note view claims its summary (the main window's when no window shows it), so
+    /// it is written even with the note closed; an existing summary with content is kept.
+    pub fn capture_finished(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        self.transcribed(session, true, cx);
+    }
+
     fn transcribed(&mut self, session: SessionId, if_empty: bool, cx: &mut Context<Self>) {
         self.summaries.insert(session.clone(), if_empty);
         cx.emit(UploadEvent::Transcribed(session));

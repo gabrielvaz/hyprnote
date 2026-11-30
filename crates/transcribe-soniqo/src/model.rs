@@ -119,7 +119,9 @@ impl SoniqoModel {
 
     pub const fn description(self) -> &'static str {
         match self {
-            Self::ParakeetStreaming => "Realtime transcription for 25 European languages.",
+            Self::ParakeetStreaming => {
+                "Realtime English transcription. Other languages fall back to Parakeet Batch after the meeting."
+            }
             Self::ParakeetBatch => {
                 "Batch transcription with on-device speaker labels for 25 European languages."
             }
@@ -164,9 +166,12 @@ impl SoniqoModel {
 
     pub fn supports_language(self, language: &anlg_language::Language) -> bool {
         match self {
-            Self::ParakeetStreaming | Self::ParakeetBatch => {
-                anlg_language::is_parakeet_tdt_v3_language(language)
-            }
+            // Parakeet-EOU-120M is NVIDIA's English-only realtime model: its 1026-token
+            // vocabulary has no accented characters and the decoder takes no language
+            // hint, so any other language comes out as English-sounding nonsense.
+            // Callers resolve non-English sessions to batch mode (Parakeet TDT v3).
+            Self::ParakeetStreaming => language.iso639() == anlg_language::ISO639::En,
+            Self::ParakeetBatch => anlg_language::is_parakeet_tdt_v3_language(language),
             Self::Omnilingual | Self::Qwen3Small | Self::Qwen3Large => true,
         }
     }

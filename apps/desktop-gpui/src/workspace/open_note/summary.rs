@@ -150,6 +150,9 @@ async fn check_eligible(runtime: &RuntimeHandle, session: SessionId) -> Result<(
     eligible(words, characters).map_err(failure)
 }
 
+/// The preference that turns automatic summaries on (default on).
+const AUTO_SUMMARY_SETTING: &str = "auto_summarize_meetings";
+
 /// What an uploaded or imported transcript leads to.
 #[derive(Debug, PartialEq)]
 pub(super) enum AutoSummary {
@@ -168,6 +171,15 @@ pub(super) async fn auto_summary(
     if_empty: bool,
     pro: bool,
 ) -> Result<AutoSummary> {
+    // Unlocked fork: "Summarize meetings automatically" (default on) gates every automatic
+    // summary: after a recorded meeting, an upload, a re-transcription or an import.
+    let enabled = crate::meeting::config::preferences(runtime)
+        .await
+        .map(|settings| settings.value(AUTO_SUMMARY_SETTING) != &Value::Bool(false))
+        .unwrap_or(true);
+    if !enabled {
+        return Ok(AutoSummary::Skip);
+    }
     let model = load_model(runtime)?.receive().await?;
     if !model.configured || (model.hosted && !pro) {
         return Ok(AutoSummary::Skip);

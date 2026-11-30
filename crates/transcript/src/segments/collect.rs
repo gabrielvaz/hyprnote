@@ -27,6 +27,11 @@ pub(super) fn collect_segments(
             continue;
         }
 
+        if let Some(index) = concurrent_segment_index(&segments, &key, &frame, max_gap_ms) {
+            segments[index].words.push(frame);
+            continue;
+        }
+
         let channel = key.channel;
         segments.push(ProtoSegment {
             key,
@@ -36,6 +41,52 @@ pub(super) fn collect_segments(
     }
 
     segments
+}
+
+/// How far past the end of overlapping speech a word may start and still count as part of
+/// the same crosstalk (covers word-timing jitter and evenly spaced synthetic timestamps).
+const CROSSTALK_TOLERANCE_MS: i64 = 500;
+/// How many segments back a word may look for its own speaker's open segment.
+const CROSSTALK_LOOKBACK: usize = 8;
+
+/// When two sources talk over each other (mic and system audio, or two diarized voices),
+/// sorting words by time interleaves them and every word would start a new segment, which
+/// renders as speakers alternating word by word. Instead, a word continues its own
+/// speaker's most recent segment when every segment started after it began *while* that
+/// segment was still speaking, and the word itself still overlaps that crosstalk. Genuine
+/// turns (the other speaker starts after this one stopped, or this one resumes after the
+/// other stopped) still split.
+fn concurrent_segment_index(
+    segments: &[ProtoSegment],
+    key: &SegmentKey,
+    frame: &ResolvedWordFrame,
+    max_gap_ms: i64,
+) -> Option<usize> {
+    let lookback_start = segments.len().saturating_sub(CROSSTALK_LOOKBACK);
+    let index = (lookback_start..segments.len())
+        .rev()
+        .find(|&index| segments[index].key == *key)?;
+    let own_end = segments[index].words.last()?.word.end_ms;
+    if frame.word.start_ms - own_end > max_gap_ms {
+        return None;
+    }
+
+    let intervening = &segments[index + 1..];
+    if intervening.is_empty() {
+        return None;
+    }
+    let mut intervening_end = i64::MIN;
+    for segment in intervening {
+        let first = segment.words.first()?;
+        // The other speaker must have started before this speaker's last word ended.
+        if first.word.start_ms >= own_end {
+            return None;
+        }
+        let end = segment.words.iter().map(|word| word.word.end_ms).max()?;
+        intervening_end = intervening_end.max(end);
+    }
+
+    (frame.word.start_ms < intervening_end + CROSSTALK_TOLERANCE_MS).then_some(index)
 }
 
 pub(super) fn propagate_identity(segments: &mut Vec<ProtoSegment>, speaker_state: &SpeakerState) {

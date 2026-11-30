@@ -523,6 +523,21 @@ impl ChatView {
         })
     }
 
+    /// Unlocked fork: the attached note's live transcript while it is being recorded. Only
+    /// journaled final words reach the database during capture, so without it a question
+    /// asked mid-meeting saw an empty (or stale) transcript.
+    fn live_transcript(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<Arc<[Arc<anlg_listener_core::LiveTranscriptSegment>]>> {
+        let session = self.context.as_ref()?;
+        crate::meeting::live::LiveState::global(cx)?
+            .read(cx)
+            .session(session)
+            .filter(|live| live.live())
+            .map(|live| live.segments.clone())
+    }
+
     /// Shipping offers summary rewrites only while the shown note view is a summary.
     fn summary_shown(&self, cx: &gpui::App) -> bool {
         self.context.is_some()
@@ -660,6 +675,7 @@ impl ChatView {
         let title = state::fallback_title(&message_text(&request));
         let runtime = self.runtime.clone();
         let context = self.context.clone();
+        let live = self.live_transcript(cx);
         let refs = self.chat_refs();
         let observer = self.observer();
         let tool_context = self.tool_context(&user, cx);
@@ -678,6 +694,7 @@ impl ChatView {
                     services.clone(),
                     runtime.clone(),
                     context,
+                    live,
                     refs,
                 ))?;
                 let system = cancel
@@ -1214,6 +1231,7 @@ fn system_prompt(
     services: AiViewServices,
     runtime: RuntimeHandle,
     current: Option<SessionId>,
+    live: Option<Arc<[Arc<anlg_listener_core::LiveTranscriptSegment>]>>,
     refs: Vec<ContextRef>,
 ) -> futures::future::BoxFuture<'static, Result<Message>> {
     Box::pin(async move {
@@ -1223,16 +1241,26 @@ fn system_prompt(
             anlg_template_app::ChatSystem { language },
         ))
         .map_err(failure)?;
-        let mut sessions = refs
+        let sessions = refs
             .iter()
             .filter(|reference| reference.kind == MentionKind::Session)
             .map(|reference| SessionId(reference.id.as_str().into()))
             .filter(|session| Some(session) != current.as_ref())
             .collect::<Vec<_>>();
-        sessions.extend(current);
         let mut blocks = vec![system.clone()];
-        for session in sessions {
-            let Ok(context) = (services.context)(session, ContextPurpose::Preview).await else {
+        let current = current.map(|session| {
+            let purpose = match live {
+                Some(live) => ContextPurpose::Live(live),
+                None => ContextPurpose::Preview,
+            };
+            (session, purpose)
+        });
+        let sessions = sessions
+            .into_iter()
+            .map(|session| (session, ContextPurpose::Preview))
+            .chain(current);
+        for (session, purpose) in sessions {
+            let Ok(context) = (services.context)(session, purpose).await else {
                 continue;
             };
             if let Some(Part::Text { text }) = context
