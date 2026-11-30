@@ -8,6 +8,10 @@ on:
     branches: [unlocked]
     tags: ["unlocked-v*"]
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner label (macos-26, or macos-15 when macos-26 has no capacity)"
+        default: macos-26
 
 permissions:
   contents: write
@@ -18,7 +22,7 @@ concurrency:
 
 jobs:
   macos:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 150
     defaults:
       run:
@@ -41,6 +45,12 @@ jobs:
         run: |
           rustup toolchain install
           rustup target add "$TARGET"
+      - name: Use Xcode 26 (macOS 26 SDK)
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)
+          if [ -n "$xcode" ]; then sudo xcode-select -s "$xcode/Contents/Developer"; fi
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
       - run: echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
       - uses: ./.github/actions/pnpm_install
       - run: |
