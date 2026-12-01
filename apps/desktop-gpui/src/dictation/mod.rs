@@ -149,6 +149,11 @@ pub struct Dictation {
     /// The preview settings that had no live preview this app session, so later dictations
     /// open as the compact pill instead of expanding and then collapsing.
     preview_unavailable: Option<String>,
+    /// Unlocked fork: the preview settings whose live words were seen this app session. Only
+    /// those open the panel expanded; any other dictation starts as the compact pill and grows
+    /// when its first live words arrive, so a preview that fails to connect (a provider without
+    /// an API key, for instance) never expands and collapses again.
+    preview_confirmed: Option<String>,
     _subscriptions: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
@@ -245,6 +250,7 @@ impl Dictation {
             window: None,
             timer: None,
             preview_unavailable: None,
+            preview_confirmed: None,
             _subscriptions: subscriptions,
             _tasks: tasks,
         }
@@ -500,6 +506,7 @@ impl Dictation {
             && (unconfigured
                 || impossible
                 || self.preview_unavailable.as_deref() == Some(preview_key.as_str()));
+        let preview_confirmed = self.preview_confirmed.as_deref() == Some(preview_key.as_str());
         let in_app = in_app_target(cx);
         let (sender, mut updates) = futures::channel::mpsc::unbounded();
         let updates_task = {
@@ -535,7 +542,7 @@ impl Dictation {
             },
             preview_enabled: live_preview,
             preview_unavailable,
-            expanded: live_preview && !preview_unavailable,
+            expanded: live_preview && !preview_unavailable && preview_confirmed,
             ..Panel::default()
         });
         self.update_status(cx, |status| status.error = None);
@@ -675,8 +682,21 @@ impl Dictation {
             Update::Amplitude(amplitude) => panel.amplitude = amplitude,
             _ if !live_preview => return,
             Update::Transcript { text, partial } => {
+                let first_words = panel.text.is_empty()
+                    && panel.partial.is_empty()
+                    && !(text.trim().is_empty() && partial.trim().is_empty());
                 panel.text = text;
                 panel.partial = partial;
+                // Unlocked fork: live words prove the preview works; the panel grows now, and
+                // later dictations with these settings open expanded.
+                if first_words {
+                    let key = run.preview_key.clone();
+                    let toggled = run.toggled;
+                    if !toggled {
+                        panel.expanded = true;
+                    }
+                    self.preview_confirmed = Some(key);
+                }
             }
             Update::PreviewUnavailable => {
                 panel.partial.clear();
@@ -701,10 +721,15 @@ impl Dictation {
             if self.preview_unavailable.as_ref() == Some(&run.preview_key) {
                 self.preview_unavailable = None;
             }
-            if !run.toggled {
+            // Unlocked fork: a configured preview isn't a working one yet; the panel waits for
+            // its first live words (`recording_update`) unless these settings already showed some.
+            if !run.toggled && self.preview_confirmed.as_ref() == Some(&run.preview_key) {
                 panel.expanded = true;
             }
         } else {
+            if self.preview_confirmed.as_ref() == Some(&run.preview_key) {
+                self.preview_confirmed = None;
+            }
             self.preview_unavailable = Some(run.preview_key.clone());
             if !run.toggled && panel.text.is_empty() && panel.partial.is_empty() {
                 panel.expanded = false;
