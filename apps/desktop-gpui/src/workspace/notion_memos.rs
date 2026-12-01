@@ -368,16 +368,7 @@ pub fn screen_caption(screen: &records::ScreenRecord) -> String {
     let time = DateTime::parse_from_rfc3339(&screen.captured_at)
         .map(|time| time.with_timezone(&Local).format("%-I:%M %p").to_string())
         .unwrap_or_default();
-    let app = screen
-        .platform
-        .as_deref()
-        .and_then(records::platform_from_key)
-        .map(|platform| records::platform_label(&platform));
-    match app {
-        Some(app) if time.is_empty() => app.to_owned(),
-        Some(app) => format!("{app} · {time}"),
-        None => time,
-    }
+    screen.caption(&time)
 }
 
 /// Splits the page into request-sized groups of top-level nodes, each sending at most
@@ -891,6 +882,7 @@ mod tests {
                 width: 0,
                 height: 0,
                 captured_at: "2026-11-30T10:05:00Z".into(),
+                own_screen: false,
             }],
             images: HashMap::new(),
         };

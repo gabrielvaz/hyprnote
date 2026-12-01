@@ -51,6 +51,29 @@ pub struct ScreenRecord {
     #[serde(default)]
     pub height: u32,
     pub captured_at: String,
+    /// Unlocked fork: the user's own presented screen rather than someone else's share.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_screen: bool,
+}
+
+impl ScreenRecord {
+    /// Unlocked fork: the gallery caption, "Your screen · 11:45 AM" for the user's own share,
+    /// "Microsoft Teams · 11:45 AM" for someone else's.
+    pub fn caption(&self, time: &str) -> String {
+        let source = if self.own_screen {
+            Some("Your screen")
+        } else {
+            self.platform
+                .as_deref()
+                .and_then(platform_from_key)
+                .map(|platform| platform_label(&platform))
+        };
+        match source {
+            Some(source) if time.is_empty() => source.to_owned(),
+            Some(source) => format!("{source} · {time}"),
+            None => time.to_owned(),
+        }
+    }
 }
 
 /// Shipping's `formatMeetingPlatform`.
@@ -147,8 +170,8 @@ pub fn screen_statement(
     session: &str,
     attachment_id: &str,
     platform: Option<&MeetingPlatform>,
-    width: u32,
-    height: u32,
+    (width, height): (u32, u32),
+    own_screen: bool,
     captured_at: &str,
     captured_ms: i64,
 ) -> TransactionStatement {
@@ -160,10 +183,15 @@ pub fn screen_statement(
         width,
         height,
         captured_at: captured_at.into(),
+        own_screen,
     };
-    let title = platform.map_or("Shared screen".to_owned(), |platform| {
-        format!("{} shared screen", platform_label(platform))
-    });
+    let title = if own_screen {
+        "Your screen".to_owned()
+    } else {
+        platform.map_or("Shared screen".to_owned(), |platform| {
+            format!("{} shared screen", platform_label(platform))
+        })
+    };
     TransactionStatement {
         sql: "INSERT INTO session_documents (id, session_id, kind, title, body_format, body,
                 source_hash, generation_metadata_json, sort_order, created_by, updated_by,
@@ -298,5 +326,45 @@ mod tests {
             chat_markdown(&records),
             "- Google Meet · 10:02 · Mina · received\n  Deck: https://example.com/deck"
         );
+    }
+
+    #[test]
+    fn own_screen_is_stored_and_captioned_as_yours() {
+        let statement = screen_statement(
+            "s1",
+            "a1",
+            Some(&MeetingPlatform::MicrosoftTeams),
+            (1920, 1080),
+            true,
+            "2026-12-01T14:45:00Z",
+            1,
+        );
+        assert_eq!(statement.params[1], json!("Your screen"));
+        let rows = [json!({"id": "s1:meeting-screen:a1", "body": statement.params[2]})];
+        let record = &parse_screens(&rows)[0];
+        assert!(record.own_screen);
+        assert_eq!(record.platform.as_deref(), Some("microsoftTeams"));
+        assert_eq!(record.caption("11:45 AM"), "Your screen · 11:45 AM");
+
+        // Someone else's share keeps its stored shape and caption.
+        let other = screen_statement(
+            "s1",
+            "a2",
+            Some(&MeetingPlatform::Zoom),
+            (1280, 720),
+            false,
+            "2026-12-01T14:46:00Z",
+            2,
+        );
+        assert_eq!(other.params[1], json!("Zoom shared screen"));
+        let body = other.params[2].as_str().unwrap();
+        assert!(!body.contains("ownScreen"), "{body}");
+        let rows = [json!({"id": "s1:meeting-screen:a2", "body": body})];
+        let record = &parse_screens(&rows)[0];
+        assert!(!record.own_screen);
+        assert_eq!(record.caption("11:46 AM"), "Zoom · 11:46 AM");
+        let mut unknown = record.clone();
+        unknown.platform = None;
+        assert_eq!(unknown.caption("11:46 AM"), "11:46 AM");
     }
 }

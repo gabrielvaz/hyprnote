@@ -1559,6 +1559,17 @@ impl PreferencesView {
                             cx,
                         ))
                     })
+                    // Unlocked fork: the user's own screen while they present (macOS only).
+                    .when(macos && self.flag("capture_shared_screens"), |view| {
+                        view.child(controls::nested(&colors).child(self.switch_row(
+                            "capture_own_shared_screen",
+                            "Also capture my screen when I present",
+                            Some("Teams, Zoom and Google Meet. Anarlog's own windows are left out."),
+                            true,
+                            &colors,
+                            cx,
+                        )))
+                    })
                     .child(self.switch_row(
                         "floating_bar_enabled",
                         "Show floating meeting controls",

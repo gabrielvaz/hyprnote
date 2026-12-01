@@ -449,6 +449,11 @@ pub(super) fn label_indicates_remote_screen_share(label: &str) -> bool {
     if label.is_empty() || label.len() > 160 {
         return false;
     }
+    // Unlocked fork: "meet.google.com is sharing your screen" is the browser telling us that we
+    // are the presenter.
+    if super::local_share::browser_share_indicator_platform(label).is_some() {
+        return false;
+    }
     let views_someones_screen = VIEWING_VERBS.iter().any(|verb| label.contains(verb))
         && (label.contains("'s screen") || SCREEN_OF.iter().any(|of| label.contains(of)));
     if OWN_SHARE_OR_CONTROL_PREFIXES

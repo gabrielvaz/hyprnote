@@ -597,15 +597,7 @@ fn chat_row(index: usize, record: &ChatRecord, colors: Theme) -> gpui::Div {
 
 /// The caption under a thumbnail and in the viewer: the platform and local capture time.
 fn screen_label(record: &ScreenRecord) -> String {
-    let time = local_time(&record.captured_at);
-    match record
-        .platform
-        .as_deref()
-        .and_then(records::platform_from_key)
-    {
-        Some(platform) => format!("{} · {time}", records::platform_label(&platform)),
-        None => time,
-    }
+    record.caption(&local_time(&record.captured_at))
 }
 
 fn icon(path: &'static str, size: f32, color: Hsla) -> gpui::Svg {

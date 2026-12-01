@@ -461,6 +461,14 @@
     ],
     "default": false
   },
+  "capture_own_shared_screen": {
+    "type": "boolean",
+    "path": [
+      "general",
+      "capture_own_shared_screen"
+    ],
+    "default": false
+  },
   "cloud_sync_enabled": {
     "type": "boolean",
     "path": [
