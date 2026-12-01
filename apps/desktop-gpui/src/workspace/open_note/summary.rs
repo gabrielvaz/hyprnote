@@ -20,7 +20,7 @@ use crate::{
     },
     ui::{
         input::{InputEvent, TextInput},
-        theme::Theme,
+        theme::{RADIUS_MD, RADIUS_SM, Theme},
     },
     workspace::{
         resource_list::Glyph,
@@ -413,6 +413,7 @@ fn button(
         .items_center()
         .justify_center()
         .gap_2()
+        .rounded(RADIUS_MD)
         .font_weight(crate::ui::theme::MEDIUM)
         .cursor_pointer()
         .a11y_button(label)
@@ -1180,7 +1181,7 @@ impl NoteView {
                 .items_center()
                 .gap(px(6.))
                 .cursor_pointer()
-                .rounded(px(crate::ui::popover::ROW_RADIUS))
+                .rounded(crate::ui::popover::ROW)
                 .hover(move |style| style.bg(colors.accent))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.choose_template(id.clone(), window, cx)
@@ -1274,7 +1275,7 @@ impl NoteView {
                     .items_center()
                     .gap(px(6.))
                     .cursor_pointer()
-                    .rounded(px(crate::ui::popover::ROW_RADIUS))
+                    .rounded(crate::ui::popover::ROW)
                     .hover(move |style| style.bg(colors.accent))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.picker = None;
@@ -1311,7 +1312,7 @@ impl NoteView {
         }
         let has_search = !query.is_empty();
         Some(
-            // Unlocked fork: the shared popover surface (12px corners, one border, one shadow).
+            // Unlocked fork: the shared popover surface (`RADIUS_LG`, one border, soft shadow).
             crate::ui::popover::surface(
                 div()
                     .id("summary-template-picker")
@@ -1363,6 +1364,7 @@ impl NoteView {
                                             .id("summary-template-clear")
                                             .a11y_button("Clear search")
                                             .p(px(2.))
+                                            .rounded(RADIUS_SM)
                                             .cursor_pointer()
                                             .hover(move |style| style.bg(colors.accent))
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1396,7 +1398,10 @@ impl NoteView {
                 div()
                     .id("summary-see-all")
                     .a11y_button("See all templates")
-                    .w_full()
+                    // Unlocked fork: an inset row highlight, like the rows above it.
+                    .mx(crate::ui::popover::ROW_INSET)
+                    .mb(crate::ui::popover::ROW_INSET)
+                    .rounded(crate::ui::popover::ROW)
                     .flex()
                     .items_center()
                     .justify_center()

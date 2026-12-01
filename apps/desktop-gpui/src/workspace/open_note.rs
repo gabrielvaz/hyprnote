@@ -60,7 +60,7 @@ use crate::{
     product::sharing::{self, SharePopover, SharePopoverEvent},
     ui::{
         input::{InputEvent, TextInput},
-        theme::{Theme, theme},
+        theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, Theme, theme},
     },
 };
 use export_modal::{ExportEvent, ExportModal};
@@ -2679,6 +2679,7 @@ impl NoteView {
         Some(
             div().flex_shrink_0().px_1().pt_1().pb_2().child(
                 div()
+                    .rounded(RADIUS_LG)
                     .overflow_hidden()
                     .border_1()
                     .border_color(colors.border.opacity(0.7))
@@ -2721,6 +2722,9 @@ impl NoteView {
                         .a11y_button("Share")
                         .aria_expanded(open)
                         .size(px(28.))
+                        // Unlocked fork: the header's icon buttons are circles, like the
+                        // compact folder button beside them.
+                        .rounded_full()
                         .flex()
                         .items_center()
                         .justify_center()
@@ -2837,6 +2841,7 @@ impl NoteView {
                             .a11y_button("More")
                             .aria_expanded(self.menu)
                             .size(px(28.))
+                            .rounded_full()
                             .flex()
                             .items_center()
                             .justify_center()
@@ -2984,6 +2989,7 @@ impl NoteView {
             .a11y_button(label)
             .a11y_disabled(empty)
             .size(px(28.))
+            .rounded_full()
             .flex()
             .items_center()
             .justify_center()
@@ -3095,7 +3101,7 @@ impl NoteView {
                             .gap_2()
                             .px_2()
                             .py(px(6.))
-                            .rounded(px(crate::ui::popover::ROW_RADIUS))
+                            .rounded(crate::ui::popover::ROW)
                             .text_sm()
                             .line_height(px(20.))
                             .when(destructive, |view| view.text_color(red))
@@ -3246,6 +3252,7 @@ impl NoteView {
                             .a11y_disabled(disabled)
                             .h(px(30.))
                             .px_3()
+                            .rounded(RADIUS_MD)
                             .flex()
                             .items_center()
                             .text_sm()
@@ -3335,17 +3342,25 @@ fn loading_skeleton(colors: Theme) -> impl IntoElement {
         .gap_3()
         .px_4()
         .py_5()
-        .child(div().h_5().w(gpui::relative(0.6)).bg(colors.muted))
+        .child(
+            div()
+                .h_5()
+                .w(gpui::relative(0.6))
+                .rounded(RADIUS_SM)
+                .bg(colors.muted),
+        )
         .child(
             div()
                 .h_4()
                 .w(gpui::relative(0.8))
+                .rounded(RADIUS_SM)
                 .bg(colors.muted.opacity(0.8)),
         )
         .child(
             div()
                 .h_4()
                 .w(gpui::relative(2. / 3.))
+                .rounded(RADIUS_SM)
                 .bg(colors.muted.opacity(0.7)),
         )
 }

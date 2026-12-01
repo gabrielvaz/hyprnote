@@ -1050,6 +1050,7 @@ impl NoteView {
                 .h_8()
                 .max_w_full()
                 .px_2()
+                .rounded(crate::ui::theme::RADIUS_MD)
                 .flex()
                 .items_center()
                 .gap_2()

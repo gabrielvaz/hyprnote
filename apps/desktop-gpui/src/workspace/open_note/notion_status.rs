@@ -13,7 +13,7 @@ use crate::{
     meeting::{live::SessionMode, widgets::spinner},
     ui::{
         a11y::Accessible,
-        theme::{Theme, theme},
+        theme::{RADIUS_MD, RADIUS_SM, Theme, theme},
     },
     workspace::{
         automation_runner,
@@ -266,7 +266,8 @@ impl NoteView {
             .items_center()
             .justify_center()
             .gap(px(6.))
-            .rounded(px(6.))
+            // Unlocked fork: a pill, like the header's other buttons.
+            .rounded_full()
             .tooltip(move |_, cx| cx.new(|_| NotionTip(tip.clone())).into())
             .when(clickable, |view| {
                 view.cursor_pointer()
@@ -356,7 +357,7 @@ impl NoteView {
                             .a11y_button("Retry")
                             .px(px(10.))
                             .py(px(4.))
-                            .rounded(px(crate::ui::popover::ROW_RADIUS))
+                            .rounded(RADIUS_MD)
                             .border_1()
                             .border_color(colors.border)
                             .text_sm()
@@ -398,7 +399,7 @@ impl Render for NotionTip {
         div()
             .px_2()
             .py_1()
-            .rounded(px(6.))
+            .rounded(RADIUS_SM)
             .text_xs()
             .line_height(px(16.))
             .border_1()

@@ -29,7 +29,7 @@ use crate::{
     ui::{
         a11y::Accessible,
         popover,
-        theme::{MEDIUM, Theme, is_dark, theme},
+        theme::{MEDIUM, RADIUS_LG, RADIUS_MD, Theme, is_dark, shadow_card, shadow_dialog, theme},
     },
 };
 
@@ -515,7 +515,7 @@ fn section(colors: Theme, title: &'static str) -> gpui::Div {
         .w_full()
         .max_w(px(768.))
         // Unlocked fork: the Meeting chat and Shared screens boxes have rounded corners.
-        .rounded(px(12.))
+        .rounded(RADIUS_LG)
         .border_1()
         .border_color(colors.border.opacity(0.7))
         .bg(colors.muted.opacity(0.3))
@@ -666,6 +666,7 @@ impl MeetingRecords {
                     .aria_description("Hover or right-click for Copy image, Save and Delete.")
                     .w_full()
                     .aspect_ratio(ratio)
+                    .rounded(RADIUS_MD)
                     .overflow_hidden()
                     .border_1()
                     .border_color(if menu_open {
@@ -741,6 +742,7 @@ impl MeetingRecords {
                 .gap_2()
                 .px_2()
                 .py(px(6.))
+                .rounded(popover::ROW)
                 .text_sm()
                 .line_height(px(20.))
                 .when(destructive, |row| row.text_color(red))
@@ -821,6 +823,7 @@ impl MeetingRecords {
                 .id(id)
                 .a11y_button(label)
                 .size(px(36.))
+                .rounded_full()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -835,8 +838,10 @@ impl MeetingRecords {
             .id("meeting-screen-viewer-image")
             .w(px(fitted.width))
             .h(px(fitted.height))
+            .rounded(RADIUS_LG)
+            .overflow_hidden()
             .bg(gpui::black())
-            .shadow_lg()
+            .shadow(shadow_dialog(true))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(
                 MouseButton::Right,
@@ -1117,11 +1122,11 @@ impl MeetingRecords {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(8.))
+                            .rounded(RADIUS_MD)
                             .border_1()
                             .border_color(colors.border.opacity(0.7))
                             .bg(colors.card.opacity(0.94))
-                            .shadow_sm()
+                            .shadow(shadow_card(super::is_dark(colors)))
                             .cursor_pointer()
                             .hover(|style| style.bg(colors.accent))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

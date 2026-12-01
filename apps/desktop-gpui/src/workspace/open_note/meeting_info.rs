@@ -20,7 +20,7 @@ use crate::{
     meeting::widgets::spinner,
     ui::{
         input::{InputEvent, TextInput},
-        theme::{MEDIUM, Theme, theme},
+        theme::{MEDIUM, RADIUS_LG, RADIUS_MD, RADIUS_SM, Theme, shadow_popover, theme},
     },
 };
 
@@ -825,6 +825,7 @@ impl MeetingInfo {
                                 .a11y_link("Join")
                                 .h(px(28.))
                                 .px_2()
+                                .rounded(RADIUS_MD)
                                 .flex()
                                 .flex_shrink_0()
                                 .items_center()
@@ -907,6 +908,7 @@ impl MeetingInfo {
                                         .gap_1()
                                         .px_2()
                                         .py(px(2.))
+                                        .rounded(RADIUS_SM)
                                         .bg(chip_bg)
                                         .hover(move |style| {
                                             style.bg(colors.foreground.opacity(0.15))
@@ -983,6 +985,7 @@ impl MeetingInfo {
                                             .gap_1()
                                             .px_2()
                                             .py(px(2.))
+                                            .rounded(RADIUS_SM)
                                             .bg(chip_bg)
                                             .opacity(0.6)
                                             .text_xs()
@@ -1092,18 +1095,19 @@ impl MeetingInfo {
             .mt_1()
             .w(px(CONTENT_WIDTH))
             .occlude()
+            .rounded(RADIUS_LG)
             .overflow_hidden()
             .border_1()
             .border_color(colors.border)
             .bg(colors.popover)
-            .shadow_md()
+            .shadow(shadow_popover(super::is_dark(colors)))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .id("participant-options")
                     .max_h(px(200.))
                     .overflow_y_scroll()
-                    .py_1()
+                    .p_1()
                     .children(options.iter().enumerate().map(|(index, option)| {
                         let chosen = option.clone();
                         let active = index == selected;
@@ -1122,6 +1126,7 @@ impl MeetingInfo {
                             .w_full()
                             .px_3()
                             .py(px(6.))
+                            .rounded(RADIUS_MD)
                             .text_sm()
                             .line_height(px(20.))
                             .line_height(px(20.))
@@ -1244,6 +1249,7 @@ fn round_button(id: &'static str, path: &'static str, colors: Theme) -> gpui::St
         .id(id)
         .group(id)
         .size(px(28.))
+        .rounded_full()
         .flex()
         .flex_shrink_0()
         .items_center()

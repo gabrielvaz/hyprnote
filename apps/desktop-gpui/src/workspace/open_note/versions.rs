@@ -22,7 +22,7 @@ use crate::ui::a11y::Accessible;
 use crate::{
     chat::state::distance_to_now,
     editor::EditorPane,
-    ui::theme::{MEDIUM, Theme},
+    ui::theme::{MEDIUM, RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XL, Theme, shadow_dialog},
 };
 
 /// Note documents use id == session_id, so both conflict kinds key off the session id.
@@ -387,6 +387,7 @@ impl NoteView {
                         .gap_3()
                         .px_3()
                         .py_2()
+                        .rounded(RADIUS_LG)
                         .border_1()
                         .border_color(amber.opacity(0.35))
                         .bg(amber.opacity(0.1))
@@ -580,10 +581,11 @@ impl NoteView {
             .gap_4()
             .overflow_hidden()
             .p_6()
+            .rounded(RADIUS_XL)
             .border_1()
             .border_color(colors.border)
             .bg(colors.background)
-            .shadow_lg()
+            .shadow(shadow_dialog(is_dark(colors)))
             .text_color(colors.foreground)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
@@ -631,6 +633,7 @@ impl NoteView {
                     .absolute()
                     .top_4()
                     .right_4()
+                    .rounded(RADIUS_SM)
                     .opacity(0.7)
                     .hover(|style| style.opacity(1.))
                     .cursor_pointer()
@@ -674,6 +677,7 @@ fn button(
         .id(id)
         .h(px(28.))
         .px_2()
+        .rounded(RADIUS_MD)
         .flex()
         .flex_shrink_0()
         .items_center()

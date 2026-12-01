@@ -24,7 +24,7 @@ use crate::{
         },
         settings::{self, Snapshot},
     },
-    ui::theme::{MEDIUM, Theme, theme},
+    ui::theme::{MEDIUM, RADIUS_MD, RADIUS_XL, Theme, is_dark, shadow_dialog, theme},
 };
 
 /// Shows a finished export; tests install a recorder instead of Finder.
@@ -288,6 +288,7 @@ impl ExportModal {
             .child(
                 div()
                     .size(px(13.))
+                    .rounded_full()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -299,7 +300,7 @@ impl ExportModal {
                     })
                     .bg(colors.background)
                     .when(checked, |control| {
-                        control.child(div().size(px(7.)).bg(colors.primary))
+                        control.child(div().size(px(7.)).rounded_full().bg(colors.primary))
                     }),
             )
             .child(label)
@@ -330,6 +331,8 @@ impl ExportModal {
             .child(
                 div()
                     .size(px(13.))
+                    // Unlocked fork: a small checkbox, rounded like `RADIUS_SM` scaled to 13px.
+                    .rounded(px(4.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -378,17 +381,12 @@ impl Render for ExportModal {
             .flex_col()
             .gap_4()
             .p_5()
+            .rounded(RADIUS_XL)
             .border_1()
             .border_color(colors.border.opacity(0.8))
             .bg(colors.background)
             .text_color(colors.foreground)
-            .shadow(vec![BoxShadow {
-                color: hsla(0., 0., 0., 0.25),
-                offset: point(px(0.), px(25.)),
-                blur_radius: px(50.),
-                spread_radius: px(-12.),
-                inset: false,
-            }])
+            .shadow(shadow_dialog(is_dark(window)))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
@@ -492,6 +490,7 @@ impl Render for ExportModal {
                     .a11y_disabled(disabled)
                     .h(px(40.))
                     .w_full()
+                    .rounded(RADIUS_MD)
                     .flex()
                     .items_center()
                     .justify_center()

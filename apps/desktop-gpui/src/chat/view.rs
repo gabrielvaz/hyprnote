@@ -17,7 +17,10 @@ use super::{
 use crate::ui::a11y::Accessible;
 use crate::{
     chat::state::{ChatEvent, ChatMode},
-    ui::theme::{Theme, monospace_font, theme},
+    ui::theme::{
+        RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XL, Theme, monospace_font, shadow_card,
+        shadow_dialog, shadow_popover, theme,
+    },
     workspace::navigation::Route,
 };
 
@@ -32,16 +35,6 @@ fn dark(window: &Window) -> bool {
         window.appearance(),
         WindowAppearance::Dark | WindowAppearance::VibrantDark
     )
-}
-
-fn shadow(y: f32, blur: f32, alpha: f32) -> BoxShadow {
-    BoxShadow {
-        color: gpui::black().opacity(alpha),
-        offset: point(px(0.), px(y)),
-        blur_radius: px(blur),
-        spread_radius: px(0.),
-        inset: false,
-    }
 }
 
 pub(super) fn icon(path: &'static str, size: f32, color: Hsla) -> Svg {
@@ -178,7 +171,7 @@ pub fn overlay(
                     .items_center()
                     .gap(px(8.))
                     .px(px(16.))
-                    .rounded(px(12.))
+                    .rounded(RADIUS_LG)
                     .border_1()
                     .border_color(if recording {
                         red.opacity(0.45)
@@ -192,11 +185,7 @@ pub fn overlay(
                     } else {
                         gpui::white()
                     })
-                    .shadow(vec![shadow(
-                        8.,
-                        28.,
-                        if dark(window) { 0.36 } else { 0.08 },
-                    )])
+                    .shadow(shadow_card(dark(window)))
                     .text_sm()
                     .line_height(px(20.))
                     .font_weight(crate::ui::theme::MEDIUM)
@@ -262,7 +251,7 @@ pub fn overlay(
                     .gap(px(6.))
                     .h(px(30.))
                     .px(px(10.))
-                    .rounded(px(8.))
+                    .rounded(RADIUS_MD)
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.muted.opacity(0.6))
@@ -297,7 +286,7 @@ pub fn overlay(
                             .gap(px(6.))
                             .h(px(30.))
                             .px(px(10.))
-                            .rounded(px(8.))
+                            .rounded(RADIUS_MD)
                             .border_1()
                             .border_color(colors.border)
                             .bg(colors.muted.opacity(0.6))
@@ -372,7 +361,7 @@ pub fn overlay(
                                     .gap(px(8.))
                                     .pl(px(18.))
                                     .pr(px(10.))
-                                    .rounded(px(12.))
+                                    .rounded(RADIUS_LG)
                                     .border_1()
                                     .border_color(colors.border.opacity(0.7))
                                     .bg(if dark(window) {
@@ -380,11 +369,7 @@ pub fn overlay(
                                     } else {
                                         gpui::white()
                                     })
-                                    .shadow(vec![shadow(
-                                        8.,
-                                        28.,
-                                        if dark(window) { 0.36 } else { 0.08 },
-                                    )])
+                                    .shadow(shadow_card(dark(window)))
                                     .cursor_text()
                                     .text_sm()
                                     .line_height(px(20.))
@@ -509,19 +494,16 @@ fn panel_background(window: &Window) -> Hsla {
     }
 }
 
-/// The floating panel's rounded card: border, background and shadow.
+/// The floating panel's rounded card: border, background and shadow. It keeps the chat
+/// bar's `RADIUS_LG`, since it grows out of the bar, with the large panel's dialog shadow.
 fn panel_chrome<E: Styled>(element: E, window: &Window) -> E {
     let colors = theme(window);
     element
-        .rounded(px(12.))
+        .rounded(RADIUS_LG)
         .border_1()
         .border_color(colors.border.opacity(0.7))
         .bg(panel_background(window))
-        .shadow(vec![shadow(
-            if dark(window) { 16. } else { 12. },
-            if dark(window) { 40. } else { 32. },
-            if dark(window) { 0.4 } else { 0.14 },
-        )])
+        .shadow(shadow_dialog(dark(window)))
 }
 
 /// The floating chat, measuring its painted height into `panel_height`. Callers size it and
@@ -584,7 +566,7 @@ fn animated_panel(
             div()
                 .absolute()
                 .inset_0()
-                .rounded(px(12.))
+                .rounded(RADIUS_LG)
                 .bg(panel_background(window).opacity(1. - frame.content)),
         )
         .into_any_element()
@@ -754,6 +736,7 @@ impl ChatView {
             })
             .group(id)
             .size(px(size))
+            .rounded(RADIUS_SM)
             .flex()
             .flex_none()
             .items_center()
@@ -829,6 +812,7 @@ impl ChatView {
             .h(px(button))
             .ml(px(-8.))
             .px(px(10.))
+            .rounded(RADIUS_MD)
             .flex()
             .flex_none()
             .items_center()
@@ -891,7 +875,7 @@ impl ChatView {
                 .gap(px(10.))
                 .px(px(10.))
                 .py(px(6.))
-                .rounded(px(8.))
+                .rounded(crate::ui::popover::ROW)
                 .cursor_pointer()
                 .when(active, |view| {
                     view.bg(colors.muted).hover(|s| s.bg(colors.accent))
@@ -940,7 +924,7 @@ impl ChatView {
                         ),
                 )
         });
-        // Unlocked fork: the shared popover surface (12px corners, one border, one soft shadow).
+        // Unlocked fork: the shared popover surface (`RADIUS_LG`, one border, soft shadow).
         let panel = crate::ui::popover::surface(
             div()
                 .id("chat-history-menu")
@@ -1105,7 +1089,7 @@ impl ChatView {
                             .when(user, |view| {
                                 // Unlocked fork: the user's messages are rounded bubbles.
                                 view.bg(rgb(0xdbeafe))
-                                    .rounded(px(16.))
+                                    .rounded(RADIUS_XL)
                                     .px(px(14.))
                                     .py(px(8.))
                                     .text_color(rgb(0x262626))
@@ -1282,6 +1266,7 @@ impl ChatView {
                                 div()
                                     .px(px(6.))
                                     .py(px(2.))
+                                    .rounded(RADIUS_SM)
                                     .border_1()
                                     .border_color(rgb(0xbae6fd))
                                     .bg(rgb(0xe0f2fe))
@@ -1313,6 +1298,7 @@ impl ChatView {
                             .gap(px(6.))
                             .px_3()
                             .py(px(6.))
+                            .rounded(RADIUS_MD)
                             .border_1()
                             .border_color(colors.primary)
                             .bg(colors.primary)
@@ -1424,6 +1410,7 @@ impl ChatView {
                                 .gap(px(6.))
                                 .py_2()
                                 .pr_3()
+                                .rounded(RADIUS_MD)
                                 .cursor_pointer()
                                 .text_sm()
                                 .line_height(px(20.))
@@ -1567,6 +1554,7 @@ impl ChatView {
                             .group("chat-error")
                             .relative()
                             .max_w_full()
+                            .rounded(RADIUS_MD)
                             .border_1()
                             .border_color(rgb(0xfecaca))
                             .bg(rgb(0xfef2f2))
@@ -1615,6 +1603,7 @@ impl ChatView {
                                     .top(px(-4.))
                                     .right(px(-4.))
                                     .p_1()
+                                    .rounded(RADIUS_SM)
                                     .bg(rgb(0xfee2e2))
                                     .hover(|style| style.bg(rgb(0xfecaca)))
                                     .cursor_pointer()
@@ -1687,7 +1676,7 @@ impl ChatView {
                                 .border_color(colors.border)
                                 .bg(colors.accent)
                                 .text_color(colors.accent_foreground)
-                                .shadow(vec![shadow(1., 2., 0.05)])
+                                .shadow(shadow_card(dark(window)))
                                 .cursor_pointer()
                                 .text_xs()
                                 .line_height(px(16.))
@@ -1734,7 +1723,7 @@ impl ChatView {
                         .gap(px(6.))
                         .h(px(28.))
                         .px(px(10.))
-                        .rounded(px(8.))
+                        .rounded(RADIUS_MD)
                         .border_1()
                         .border_color(colors.border)
                         .bg(colors.background)
@@ -1758,7 +1747,7 @@ impl ChatView {
                         .gap(px(6.))
                         .h(px(28.))
                         .px(px(10.))
-                        .rounded(px(8.))
+                        .rounded(RADIUS_MD)
                         .border_1()
                         .border_color(colors.border)
                         .bg(colors.background)
@@ -1797,6 +1786,7 @@ impl ChatView {
                             .gap_2()
                             .px_2()
                             .py_1()
+                            .rounded(RADIUS_MD)
                             .text_xs()
                             .line_height(px(16.))
                             .text_color(colors.muted_foreground)
@@ -1818,6 +1808,7 @@ impl ChatView {
                                     .id(SharedString::from(format!("chat-queued-remove-{id}")))
                                     .a11y_button(format!("Remove queued message: {text}"))
                                     .size(px(24.))
+                                    .rounded(RADIUS_SM)
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -1848,6 +1839,8 @@ impl ChatView {
         let mic = div()
             .id("chat-voice")
             .size(px(28.))
+            // Unlocked fork: concentric with the input row's corners, 6px in.
+            .rounded(RADIUS_SM)
             .flex()
             .flex_none()
             .items_center()
@@ -1862,6 +1855,7 @@ impl ChatView {
             .a11y_button("Send message")
             .a11y_disabled(!has_content)
             .size(px(28.))
+            .rounded(RADIUS_SM)
             .flex()
             .flex_none()
             .items_center()
@@ -1889,6 +1883,7 @@ impl ChatView {
             .id("chat-stop")
             .a11y_button("Stop response")
             .size(px(28.))
+            .rounded(RADIUS_SM)
             .flex()
             .flex_none()
             .items_center()
@@ -1942,6 +1937,7 @@ impl ChatView {
             div()
                 .flex()
                 .flex_col()
+                .rounded(RADIUS_LG)
                 .border_1()
                 .border_color(colors.border)
                 .bg(colors.card)
@@ -1975,7 +1971,7 @@ impl ChatView {
                 .pr(px(6.))
                 // Unlocked fork: the input row rounds like the panel around it, inset 8px so
                 // its corners sit clear of the panel's.
-                .rounded(px(12.))
+                .rounded(RADIUS_LG)
                 .border_1()
                 .border_color(colors.border.opacity(0.7))
                 .bg(if dark(window) {
@@ -2085,6 +2081,7 @@ impl ChatView {
             })
             .a11y_disabled(recording.is_none())
             .size(px(28.))
+            .rounded(RADIUS_SM)
             .flex()
             .flex_none()
             .items_center()
@@ -2147,11 +2144,12 @@ impl ChatView {
                             .gap(px(8.))
                             .px(px(10.))
                             .py(px(6.))
+                            .rounded(RADIUS_LG)
                             .border_1()
                             .border_color(colors.border.opacity(0.7))
                             .bg(colors.popover)
                             .text_color(colors.popover_foreground)
-                            .shadow_md()
+                            .shadow(shadow_card(dark(window)))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toast = None;
                                 cx.notify();
@@ -2225,6 +2223,7 @@ impl ChatView {
                                         .a11y_button("Close")
                                         .group("chat-table-fullscreen-close")
                                         .p_1()
+                                        .rounded(RADIUS_SM)
                                         .cursor_pointer()
                                         .hover(|style| style.bg(colors.muted))
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -2252,6 +2251,8 @@ impl ChatView {
                                 .child(
                                     markdown::table(header, rows, &style, id)
                                         .w_full()
+                                        .rounded(RADIUS_LG)
+                                        .overflow_hidden()
                                         .border_1()
                                         .border_color(colors.border),
                                 ),
@@ -2352,13 +2353,14 @@ impl Render for TextTip {
         div()
             .px_2()
             .py_1()
+            .rounded(RADIUS_SM)
             .text_xs()
             .line_height(px(16.))
             .border_1()
             .border_color(colors.border.opacity(0.7))
             .bg(colors.popover)
             .text_color(colors.popover_foreground)
-            .shadow_md()
+            .shadow(shadow_popover(dark(window)))
             .child(self.0)
     }
 }

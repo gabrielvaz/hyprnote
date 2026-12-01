@@ -18,7 +18,7 @@ use super::{
 use crate::ui::a11y::Accessible;
 use crate::{
     meeting::ai_view::AiViewServices,
-    ui::theme::{MEDIUM, Theme},
+    ui::theme::{MEDIUM, RADIUS_LG, RADIUS_MD, Theme, is_dark, shadow_card},
     workspace::{edit_review, navigation::Route},
 };
 
@@ -166,6 +166,7 @@ impl ChatView {
                 .my_2()
                 .px_2()
                 .py_1()
+                .rounded(RADIUS_MD)
                 .border_1()
                 .border_color(colors.border)
                 .child(
@@ -455,6 +456,7 @@ impl ChatView {
                 .child(
                     div()
                         .size_6()
+                        .rounded_full()
                         .flex()
                         .items_center()
                         .justify_center()
@@ -498,6 +500,7 @@ impl ChatView {
                                             })
                                             .aria_description(excerpt.to_string())
                                             .h_full()
+                                            .rounded(RADIUS_MD)
                                             .border_1()
                                             .border_color(colors.border)
                                             .bg(colors.muted)
@@ -647,6 +650,7 @@ impl ChatView {
         let id: Arc<str> = tool.id.as_str().into();
         div()
             .my(px(10.))
+            .rounded(RADIUS_LG)
             .overflow_hidden()
             .border_1()
             .border_color(if failed {
@@ -656,7 +660,7 @@ impl ChatView {
             })
             // GPUI paints a shadow under the whole box; the chat's surface keeps it outside.
             .bg(self.surface(window))
-            .shadow_sm()
+            .shadow(shadow_card(is_dark(window)))
             .child(
                 div()
                     .flex()
@@ -698,6 +702,8 @@ impl ChatView {
                         .py(px(10.))
                         .child(
                             div()
+                                .rounded(RADIUS_MD)
+                                .overflow_hidden()
                                 .border_1()
                                 .border_color(colors.border.opacity(0.8))
                                 .bg(colors.card)
@@ -735,6 +741,7 @@ impl ChatView {
                                     .flex()
                                     .flex_col()
                                     .gap_1()
+                                    .rounded(RADIUS_MD)
                                     .border_1()
                                     .border_color(colors.border)
                                     .bg(colors.muted)

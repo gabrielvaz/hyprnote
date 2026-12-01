@@ -14,7 +14,7 @@ use serde_json::Value;
 use super::ChatView;
 use crate::ui::a11y::Accessible;
 use crate::ui::selection::paint_selection;
-use crate::ui::theme::Theme;
+use crate::ui::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, Theme, inner_radius, shadow_popover};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Inline {
@@ -541,6 +541,7 @@ fn render_block(block: &Block, style: &Style, id: &str) -> AnyElement {
                             .gap_2()
                             .px(px(6.))
                             .py_1()
+                            .rounded(RADIUS_MD)
                             .border_1()
                             .border_color(colors.border)
                             .child(download_button(
@@ -555,6 +556,8 @@ fn render_block(block: &Block, style: &Style, id: &str) -> AnyElement {
                 .child(
                     div()
                         .p_4()
+                        // Unlocked fork: concentric with the frame around it.
+                        .rounded(inner_radius(RADIUS_LG, px(8.)))
                         .border_1()
                         .border_color(colors.border)
                         .bg(colors.background)
@@ -589,6 +592,7 @@ fn render_block(block: &Block, style: &Style, id: &str) -> AnyElement {
             )
             .child(
                 table(header, rows, style, id)
+                    .rounded(inner_radius(RADIUS_LG, px(8.)))
                     .overflow_hidden()
                     .border_1()
                     .border_color(colors.border)
@@ -780,12 +784,14 @@ fn menu(items: Vec<gpui::Stateful<gpui::Div>>, style: &Style) -> impl IntoElemen
                 .role(gpui::Role::Menu)
                 .occlude()
                 .min_w(px(120.))
+                .p_1()
+                .rounded(RADIUS_LG)
                 .overflow_hidden()
                 .border_1()
                 .border_color(colors.border)
                 .bg(colors.background)
                 .text_color(colors.foreground)
-                .shadow_lg()
+                .shadow(shadow_popover(colors.background.l < 0.5))
                 .children(items),
         ),
     ))
@@ -806,6 +812,7 @@ fn menu_item(
         .w_full()
         .px_3()
         .py_2()
+        .rounded(RADIUS_MD)
         .text_sm()
         .line_height(px(20.))
         .cursor_pointer()
@@ -823,6 +830,7 @@ fn frame(colors: &Theme) -> gpui::Div {
         .flex()
         .flex_col()
         .p_2()
+        .rounded(RADIUS_LG)
         .border_1()
         .border_color(colors.border)
 }
@@ -842,6 +850,7 @@ fn control(id: String, path: &'static str, style: &Style) -> gpui::Stateful<gpui
         .a11y_disabled(style.streaming)
         .group(group.clone())
         .p_1()
+        .rounded(RADIUS_SM)
         .when(style.streaming, |view| view.opacity(0.5))
         .when(!style.streaming, |view| view.cursor_pointer())
         .child(

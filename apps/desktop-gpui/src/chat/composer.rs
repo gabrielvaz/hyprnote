@@ -23,7 +23,10 @@ use crate::{
         model::{EditorModel, Selection},
         surface::{BlockStyle, Row, Span, VisibleLayout},
     },
-    ui::{caret::Caret, theme::theme},
+    ui::{
+        caret::Caret,
+        theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, is_dark, shadow_popover, theme},
+    },
 };
 
 pub enum ComposerEvent {
@@ -803,6 +806,7 @@ impl Composer {
             .gap_1()
             .px(px(6.))
             .py(px(2.))
+            .rounded(RADIUS_SM)
             .border_1()
             .border_color(colors.border)
             .bg(colors.muted)
@@ -837,6 +841,7 @@ impl Composer {
                     })
                     .flex_shrink_0()
                     .p(px(2.))
+                    .rounded_full()
                     .cursor_pointer()
                     .hover(|style| style.bg(colors.accent))
                     .on_mouse_down(
@@ -1043,6 +1048,7 @@ impl Composer {
                 .w_full()
                 .h(px(32.))
                 .px_2()
+                .rounded(RADIUS_MD)
                 .flex()
                 .items_center()
                 .gap(px(6.))
@@ -1092,27 +1098,18 @@ impl Composer {
                             .occlude()
                             .max_w(px(280.))
                             .p_1()
+                            .rounded(RADIUS_LG)
                             .border_1()
                             .border_color(colors.border)
                             .bg(colors.popover)
                             .text_color(colors.popover_foreground)
-                            .shadow(vec![shadow(10., 15., -3.), shadow(4., 6., -4.)])
+                            .shadow(shadow_popover(is_dark(window)))
                             .children(items),
                     ),
             )
             .with_priority(1)
             .into_any_element(),
         )
-    }
-}
-
-fn shadow(y: f32, blur: f32, spread: f32) -> gpui::BoxShadow {
-    gpui::BoxShadow {
-        color: gpui::black().opacity(0.1),
-        offset: point(px(0.), px(y)),
-        blur_radius: px(blur),
-        spread_radius: px(spread),
-        inset: false,
     }
 }
 
