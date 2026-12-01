@@ -557,7 +557,8 @@ async fn execute_step(
                     .await
                     .map_err(|error| failure(format!("{NOTION_ERROR}{error}")))?;
                 super::notion_delivery::sending(&session);
-                super::notion_direct::deliver(target, export).await
+                let extras = super::notion_memos::load(database, &session).await;
+                super::notion_direct::deliver(target, export, &extras).await
             }
             Err(error) => Err(error),
         };

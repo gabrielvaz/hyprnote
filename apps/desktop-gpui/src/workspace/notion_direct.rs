@@ -2,26 +2,36 @@
 //! user's own internal integration token, instead of going through Anarlog's servers.
 //!
 //! Each run creates one Notion page per meeting, under the chosen page or in the chosen
-//! database, with the meeting's notes, summary, action items and full transcript. The token
+//! database, with the meeting's summary, action items, memo (with its pasted images), shared
+//! screens and full transcript. Images go up through Notion's File Upload API. The token
 //! lives in the macOS Keychain.
 
-use std::time::Duration;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use anlg_agent_access::MeetingExport;
 use desktop_runtime::Result;
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
 
-use super::{automation_runner::Choice, mutations::failure};
+use super::{
+    automation_runner::Choice,
+    mutations::failure,
+    notion_memos::{self, Extras, LocalImage},
+};
 
 const API: &str = "https://api.notion.com/v1";
 const VERSION: &str = "2022-06-28";
 const KEYCHAIN_SERVICE: &str = "com.anarlog.unlocked";
 const KEYCHAIN_ACCOUNT: &str = "notion-integration-token";
 /// Notion accepts at most 100 blocks per request and 2,000 characters per text object.
-const BLOCKS_PER_REQUEST: usize = 100;
-const TEXT_LIMIT: usize = 2000;
-const RICH_TEXT_PER_BLOCK: usize = 100;
+pub(super) const BLOCKS_PER_REQUEST: usize = 100;
+pub(super) const TEXT_LIMIT: usize = 2000;
+pub(super) const RICH_TEXT_PER_BLOCK: usize = 100;
+/// Notion's single-part file uploads take files up to 20 MB.
+const UPLOAD_LIMIT: u64 = 20 * 1024 * 1024;
 /// Target ids carry their kind, so a run knows whether to create a child page or a database row.
 const PAGE_PREFIX: &str = "page:";
 const DATABASE_PREFIX: &str = "database:";
@@ -170,8 +180,9 @@ fn parse_target(target: &str) -> Result<Parent<'_>> {
     }
 }
 
-/// Creates the meeting's page and returns its URL.
-pub async fn deliver(target: &str, export: &MeetingExport) -> Result<String> {
+/// Creates the meeting's page and returns its URL. Every send makes a new page, so images are
+/// uploaded once per page; one that fails to upload is left out and the page still goes.
+pub async fn deliver(target: &str, export: &MeetingExport, extras: &Extras) -> Result<String> {
     let client = client().await?;
     let parent = parse_target(target)?;
     let title = if export.meeting.title.trim().is_empty() {
@@ -185,8 +196,9 @@ pub async fn deliver(target: &str, export: &MeetingExport) -> Result<String> {
         export.meeting.started_at.as_str()
     };
     let date = started.get(..10).unwrap_or("");
-    let blocks = markdown_blocks(&page_markdown(export));
-    if blocks.is_empty() {
+    // Unlocked fork: the memo and shared screens join the exported Markdown.
+    let nodes = notion_memos::page_nodes(export, extras);
+    if nodes.is_empty() {
         return Err(failure("The meeting has no content to send yet"));
     }
     let (parent_json, properties) = match parent {
@@ -226,41 +238,81 @@ pub async fn deliver(target: &str, export: &MeetingExport) -> Result<String> {
             (json!({"database_id": id}), properties)
         }
     };
-    let mut chunks = blocks.chunks(BLOCKS_PER_REQUEST);
-    let first = chunks.next().unwrap_or_default();
-    let page = client
-        .request(
-            Method::POST,
-            "/pages",
-            Some(json!({"parent": parent_json, "properties": properties, "children": first})),
-        )
-        .await?;
-    let page_id = page["id"]
-        .as_str()
-        .ok_or_else(|| failure("Notion returned no page ID"))?
-        .to_owned();
-    for chunk in chunks {
-        client
-            .request(
-                Method::PATCH,
-                &format!("/blocks/{page_id}/children"),
-                Some(json!({"children": chunk})),
-            )
-            .await?;
+    // Images upload just before the request that attaches them, since Notion expires an
+    // upload that is not attached within an hour. An image shown twice reuses its upload.
+    let mut uploads: HashMap<String, String> = HashMap::new();
+    let mut failed: HashSet<String> = HashSet::new();
+    let mut page: Option<(String, Value)> = None;
+    for group in notion_memos::chunks(&nodes) {
+        let mut wanted = Vec::new();
+        for node in group {
+            node.images(&mut wanted);
+        }
+        for attachment in wanted {
+            if uploads.contains_key(attachment) || failed.contains(attachment) {
+                continue;
+            }
+            let uploaded = match extras.images.get(attachment) {
+                Some(image) => client.upload(image).await,
+                None => Err(failure("the image file is not on this Mac")),
+            };
+            match uploaded {
+                Ok(id) => {
+                    uploads.insert(attachment.to_owned(), id);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "an image was left out of the Notion page");
+                    failed.insert(attachment.to_owned());
+                }
+            }
+        }
+        let blocks = group
+            .iter()
+            .flat_map(|node| node.render(&uploads))
+            .collect::<Vec<_>>();
+        match &page {
+            None => {
+                let created = client
+                    .request(
+                        Method::POST,
+                        "/pages",
+                        Some(json!({"parent": parent_json, "properties": properties, "children": blocks})),
+                    )
+                    .await?;
+                let id = created["id"]
+                    .as_str()
+                    .ok_or_else(|| failure("Notion returned no page ID"))?
+                    .to_owned();
+                page = Some((id, created));
+            }
+            Some((id, _)) => {
+                if blocks.is_empty() {
+                    continue;
+                }
+                client
+                    .request(
+                        Method::PATCH,
+                        &format!("/blocks/{id}/children"),
+                        Some(json!({"children": blocks})),
+                    )
+                    .await?;
+            }
+        }
     }
+    let (page_id, page) = page.ok_or_else(|| failure("The meeting has no content to send yet"))?;
     Ok(page["url"]
         .as_str()
         .map(str::to_owned)
         .unwrap_or_else(|| format!("https://www.notion.so/{}", page_id.replace('-', ""))))
 }
 
-/// The exported Markdown without its first `# title`, which becomes the page title.
-fn page_markdown(export: &MeetingExport) -> String {
-    let markdown = export.to_markdown();
-    match markdown.split_once('\n') {
-        Some((first, rest)) if first.starts_with("# ") => rest.trim_start().to_owned(),
-        _ => markdown,
-    }
+/// A request body: JSON, or a raw body with its content type (multipart uploads).
+enum Body {
+    Json(Value),
+    Raw {
+        content_type: String,
+        bytes: Vec<u8>,
+    },
 }
 
 struct NotionClient {
@@ -280,6 +332,54 @@ impl NotionClient {
     /// One API call. Retries rate limits and server errors a few times, and keeps under
     /// Notion's three requests per second.
     async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
+        self.send(method, path, body.map(Body::Json)).await
+    }
+
+    /// Uploads one image with Notion's single-part File Upload API and returns the upload id
+    /// an `image` block refers to.
+    async fn upload(&self, image: &LocalImage) -> Result<String> {
+        if !image.mime.starts_with("image/") {
+            return Err(failure(format!("{} is not an image", image.mime)));
+        }
+        let size = tokio::fs::metadata(&image.path)
+            .await
+            .map_err(failure)?
+            .len();
+        if size > UPLOAD_LIMIT {
+            return Err(failure(
+                "the image is larger than Notion's 20 MB upload limit",
+            ));
+        }
+        let bytes = tokio::fs::read(&image.path).await.map_err(failure)?;
+        let created = self
+            .request(
+                Method::POST,
+                "/file_uploads",
+                Some(json!({"filename": image.name, "content_type": image.mime})),
+            )
+            .await?;
+        let id = created["id"]
+            .as_str()
+            .ok_or_else(|| failure("Notion returned no file upload ID"))?
+            .to_owned();
+        let boundary = format!("anarlog-{}", uuid::Uuid::new_v4().simple());
+        let sent = self
+            .send(
+                Method::POST,
+                &format!("/file_uploads/{id}/send"),
+                Some(Body::Raw {
+                    content_type: format!("multipart/form-data; boundary={boundary}"),
+                    bytes: notion_memos::multipart(&boundary, &image.name, &image.mime, &bytes),
+                }),
+            )
+            .await?;
+        if sent["status"] != "uploaded" {
+            return Err(failure("Notion did not accept the image"));
+        }
+        Ok(id)
+    }
+
+    async fn send(&self, method: Method, path: &str, body: Option<Body>) -> Result<Value> {
         let mut attempt = 0;
         loop {
             attempt += 1;
@@ -288,8 +388,17 @@ impl NotionClient {
                 .request(method.clone(), format!("{API}{path}"))
                 .bearer_auth(&self.token)
                 .header("Notion-Version", VERSION);
-            if let Some(body) = &body {
-                request = request.json(body);
+            match &body {
+                Some(Body::Json(body)) => request = request.json(body),
+                Some(Body::Raw {
+                    content_type,
+                    bytes,
+                }) => {
+                    request = request
+                        .header(reqwest::header::CONTENT_TYPE, content_type)
+                        .body(bytes.clone());
+                }
+                None => {}
             }
             let response = request
                 .send()
@@ -337,7 +446,7 @@ impl NotionClient {
 
 /// Converts the export's Markdown into Notion blocks: headings, bullet, numbered and to-do
 /// items, quotes, fenced code and paragraphs, with **bold** and `code` inline.
-fn markdown_blocks(markdown: &str) -> Vec<Value> {
+pub(super) fn markdown_blocks(markdown: &str) -> Vec<Value> {
     let mut blocks = Vec::new();
     let mut paragraph: Vec<&str> = Vec::new();
     let mut code: Option<Vec<&str>> = None;
@@ -439,7 +548,7 @@ fn to_do(text: &str, checked: bool) -> Value {
 }
 
 /// Plain text split into Notion's 2,000-character text objects.
-fn rich_text(text: &str) -> Vec<Value> {
+pub(super) fn rich_text(text: &str) -> Vec<Value> {
     let mut items = Vec::new();
     push_text(&mut items, text, false, false);
     items
