@@ -10,7 +10,7 @@ language = []
 list = []
 zoom = []
 sleep = []
-screen = ["dep:xcap", "dep:image"]
+screen = ["dep:xcap", "dep:image", "dep:objc2-core-graphics"]
 
 [dependencies]
 sysinfo = { workspace = true }
@@ -40,6 +40,8 @@ objc2-foundation = { workspace = true, features = ["NSArray", "NSData", "NSStrin
 objc2-app-kit = { workspace = true, features = ["NSPasteboard", "NSRunningApplication", "NSWorkspace", "libc"] }
 objc2 = { workspace = true }
 objc2-core-foundation = { workspace = true }
+# Unlocked fork: capturing a presented display without Anarlog's own windows.
+objc2-core-graphics = { workspace = true, optional = true }
 objc2-application-services = { workspace = true }
 macos-accessibility-client = { workspace = true }
 

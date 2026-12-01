@@ -639,6 +639,8 @@ fn inspection_from_nodes(
         accessibility_trusted,
         window_title,
         remote_screen_share: active_call && super::nodes_show_remote_screen_share(&nodes),
+        local_screen_share: false,
+        local_share_bounds: None,
         warnings,
     }
 }

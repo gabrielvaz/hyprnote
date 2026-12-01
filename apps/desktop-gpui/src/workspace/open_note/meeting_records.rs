@@ -242,17 +242,7 @@ impl Render for MeetingRecords {
         let gallery = (!self.screens.is_empty()).then(|| {
             section(colors, "Shared screens").child(div().grid().grid_cols(2).gap_2().children(
                 self.screens.iter().map(|record| {
-                    let time = local_time(&record.captured_at);
-                    let label = match record
-                        .platform
-                        .as_deref()
-                        .and_then(records::platform_from_key)
-                    {
-                        Some(platform) => {
-                            format!("{} · {time}", records::platform_label(&platform))
-                        }
-                        None => time,
-                    };
+                    let label = record.caption(&local_time(&record.captured_at));
                     let ratio = if record.width > 0 && record.height > 0 {
                         record.width as f32 / record.height as f32
                     } else {

@@ -33,6 +33,8 @@ mod context;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(any(test, target_os = "macos", target_os = "linux", target_os = "windows"))]
+mod local_share;
+#[cfg(any(test, target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod node;
 #[cfg(any(test, target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod platform;
@@ -59,6 +61,12 @@ use context::zoom_chat_surface_is_visible;
 use context::{
     browser_capture_context_id, native_capture_context_id, path_is_ancestor,
     slack_capture_context_id, validated_chat_capture_scope, zoom_capture_context_id,
+};
+#[cfg(any(test, target_os = "macos"))]
+use local_share::LocalShare;
+#[cfg(test)]
+use local_share::{
+    browser_share_indicator_platform, is_local_share_control, label_indicates_local_screen_share,
 };
 #[cfg(test)]
 use node::label_indicates_remote_screen_share;
@@ -649,7 +657,7 @@ pub fn capture_meeting_chat_messages(bundle_ids: Vec<String>) -> MeetingChatCapt
             let ax_app = ax::UiElement::with_app_pid(pid);
             let _ = ax_app.set_messaging_timeout_secs(0.6);
             let (roots, has_unscoped_meeting_window) =
-                collect_browser_meeting_roots(&ax_app, &mut warnings);
+                collect_browser_meeting_roots(&ax_app, &mut warnings, &mut LocalShare::default());
             browser_scope_poisoned |= has_unscoped_meeting_window;
             browser_roots.extend(roots.into_iter().filter_map(|root| {
                 let Some(context_id) = browser_capture_context_id(&root) else {
@@ -686,9 +694,12 @@ pub fn capture_meeting_chat_messages(bundle_ids: Vec<String>) -> MeetingChatCapt
 
             match &bundle_platform {
                 MeetingPlatform::Zoom => {
-                    for root in
-                        collect_native_meeting_roots(&ax_app, &MeetingPlatform::Zoom, &mut warnings)
-                    {
+                    for root in collect_native_meeting_roots(
+                        &ax_app,
+                        &MeetingPlatform::Zoom,
+                        &mut warnings,
+                        &mut LocalShare::default(),
+                    ) {
                         if zoom_chat_surface_is_visible(&root.nodes)
                             && let Some(context_id) = zoom_capture_context_id(&root)
                         {
@@ -717,9 +728,12 @@ pub fn capture_meeting_chat_messages(bundle_ids: Vec<String>) -> MeetingChatCapt
                     }
                 }
                 MeetingPlatform::MicrosoftTeams | MeetingPlatform::Webex => {
-                    for root in
-                        collect_native_meeting_roots(&ax_app, &bundle_platform, &mut warnings)
-                    {
+                    for root in collect_native_meeting_roots(
+                        &ax_app,
+                        &bundle_platform,
+                        &mut warnings,
+                        &mut LocalShare::default(),
+                    ) {
                         if let Some(context_id) = native_capture_context_id(&bundle_platform, &root)
                         {
                             candidates.push((
@@ -1086,6 +1100,7 @@ fn collect_native_meeting_roots(
     ax_app: &ax::UiElement,
     platform: &MeetingPlatform,
     warnings: &mut Vec<String>,
+    local_share: &mut LocalShare,
 ) -> Vec<NativeMeetingRoot> {
     let mut windows = Vec::new();
     let mut visited = 0;
@@ -1102,6 +1117,9 @@ fn collect_native_meeting_roots(
             let mut nodes = Vec::new();
             // An incomplete snapshot is still read; collect_nodes records the truncation warning.
             collect_nodes(&element, 0, &mut nodes, warnings);
+            // Unlocked fork: sharing toolbars are windows of their own, so every window counts.
+            let meeting_window = native_meeting_window_is_validated(platform, &nodes);
+            local_share.observe(platform, &nodes, meeting_window);
             native_meeting_root_from_snapshot(platform, window_title, nodes)
         })
         .collect()
@@ -1174,6 +1192,7 @@ fn scoped_meeting_is_active(
 fn collect_browser_meeting_roots(
     ax_app: &ax::UiElement,
     warnings: &mut Vec<String>,
+    local_share: &mut LocalShare,
 ) -> (Vec<BrowserMeetingRoot>, bool) {
     let focused_web_area = focused_web_area_element(ax_app);
     let mut windows = Vec::new();
@@ -1203,6 +1222,12 @@ fn collect_browser_meeting_roots(
                 return None;
             }
             let Some(web_area) = web_area else {
+                // Unlocked fork: the browser's "<site> is sharing your screen" bar is a window
+                // without a page.
+                let mut nodes = Vec::new();
+                let mut indicator_warnings = Vec::new();
+                collect_nodes(&window, 0, &mut nodes, &mut indicator_warnings);
+                local_share.observe_browser_indicator(&nodes);
                 if window_title
                     .as_deref()
                     .is_some_and(|title| !browser_title_platform_signals(title).is_empty())
@@ -1587,6 +1612,8 @@ fn inspect_app_scoped(
     let mut nodes = Vec::new();
     let mut scoped_platform = None;
     let mut native_scope = false;
+    // Unlocked fork: whether this app shows that we are presenting our own screen.
+    let mut local_share = LocalShare::default();
 
     if accessibility_trusted {
         let ax_app = ax::UiElement::with_app_pid(pid);
@@ -1609,7 +1636,7 @@ fn inspect_app_scoped(
             }
         } else if is_browser_bundle(&app.id) {
             let (mut roots, has_unscoped_meeting_window) =
-                collect_browser_meeting_roots(&ax_app, &mut warnings);
+                collect_browser_meeting_roots(&ax_app, &mut warnings, &mut local_share);
             let root_match = if has_unscoped_meeting_window {
                 UniqueMatch::Ambiguous
             } else {
@@ -1622,6 +1649,7 @@ fn inspect_app_scoped(
                 ),
                 UniqueMatch::One(index) => {
                     let root = roots.remove(index);
+                    local_share.observe(&root.platform, &root.nodes, true);
                     scoped_platform = Some(root.platform);
                     window_title = root.window_title;
                     nodes = root.nodes;
@@ -1632,7 +1660,12 @@ fn inspect_app_scoped(
                 ),
             }
         } else if bundle_platform != MeetingPlatform::Unknown {
-            let mut roots = collect_native_meeting_roots(&ax_app, &bundle_platform, &mut warnings);
+            let mut roots = collect_native_meeting_roots(
+                &ax_app,
+                &bundle_platform,
+                &mut warnings,
+                &mut local_share,
+            );
             match unique_scope_for_count(roots.len()) {
                 UniqueMatch::Missing => {
                     warnings.push(
@@ -1662,9 +1695,15 @@ fn inspect_app_scoped(
         warnings.push("macOS accessibility permission is not trusted".to_string());
     }
 
-    let platform = scoped_platform.unwrap_or_else(|| {
+    let mut platform = scoped_platform.unwrap_or_else(|| {
         classify_platform(&app.id, window_title.as_deref(), &nodes, bundle_platform)
     });
+    if platform == MeetingPlatform::Unknown
+        && let Some(shared) = &local_share.platform
+    {
+        // Only the browser's capture indicator named the meeting.
+        platform = shared.clone();
+    }
     let surface = classify_surface(&app.id, &platform);
     let active_call =
         accessibility_trusted && scoped_meeting_is_active(&platform, &nodes, native_scope);
@@ -1677,6 +1716,8 @@ fn inspect_app_scoped(
         accessibility_trusted,
         window_title,
         remote_screen_share: active_call && nodes_show_remote_screen_share(&nodes),
+        local_screen_share: accessibility_trusted && local_share.found(),
+        local_share_bounds: local_share.toolbar_bounds,
         warnings,
     };
     (inspection, nodes)

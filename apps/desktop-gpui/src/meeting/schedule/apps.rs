@@ -27,6 +27,8 @@ pub struct ScreenShare {
     pub jpeg: Option<Vec<u8>>,
     pub width: u32,
     pub height: u32,
+    /// Unlocked fork: the frame is the user's own presented screen, not someone else's share.
+    pub own_screen: bool,
 }
 
 pub type Reply<T> = BoxFuture<'static, Result<T, String>>;
@@ -37,7 +39,9 @@ pub trait MeetingApps: Send + Sync {
     /// Posts into the meeting chat of an app that still holds the microphone.
     fn send_chat(&self, message: String, mic_app_ids: Vec<String>) -> Reply<ChatSend>;
     fn capture_chat(&self) -> Reply<ChatCapture>;
-    fn capture_screen(&self, reset: bool) -> Reply<ScreenShare>;
+    /// Samples the shared screen. Unlocked fork: with `include_own`, the user's own screen too
+    /// while a meeting shows them presenting (someone else's share still wins).
+    fn capture_screen(&self, reset: bool, include_own: bool) -> Reply<ScreenShare>;
     /// Unlocked fork: the meeting companion's "Take snapshot". Captures the meeting app's
     /// window right now, whether or not someone is sharing a screen, and leaves the automatic
     /// sampler's state alone. `triggers` are the recording's meeting apps (canonical ids), the
@@ -404,38 +408,55 @@ impl MeetingApps for DetectMeetingApps {
         })
     }
 
-    fn capture_screen(&self, reset: bool) -> Reply<ScreenShare> {
+    fn capture_screen(&self, reset: bool, include_own: bool) -> Reply<ScreenShare> {
         let sampler = self.sampler.clone();
         self.run(move || {
             let mut sampler = sampler.lock().map_err(|error| error.to_string())?;
             if reset {
                 *sampler = anlg_detect::ScreenShareSampler::default();
             }
-            let Some(inspection) = sampler.follow(&anlg_detect::inspect_meeting_accessibility())
-            else {
+            let mut inspections = anlg_detect::inspect_meeting_accessibility();
+            if include_own
+                && !inspections
+                    .iter()
+                    .any(|inspection| inspection.remote_screen_share)
+            {
+                // Unlocked fork: a sharing toolbar accessibility could not read still counts.
+                anlg_detect::mark_own_share_toolbar_on_screen(&mut inspections);
+            }
+            let Some(target) = sampler.follow_share(&inspections, include_own) else {
                 sampler.pause();
                 return Ok(ScreenShare::default());
             };
-            let image = anlg_detect::capture_meeting_window(
-                inspection.pid,
-                inspection.window_title.as_deref(),
-            )
-            .inspect_err(|_| {
+            let own_screen = target.is_own();
+            let inspection = target.inspection();
+            let captured = if own_screen {
+                anlg_detect::capture_presented_screen(inspection)
+            } else {
+                anlg_detect::capture_meeting_window(
+                    inspection.pid,
+                    inspection.window_title.as_deref(),
+                )
+            };
+            let image = captured.inspect_err(|_| {
                 sampler.unfollow();
                 sampler.pause();
             })?;
+            let platform = Some(inspection.platform.clone());
             if !sampler.observe(anlg_detect::FrameSignature::of(&image)) {
                 return Ok(ScreenShare {
-                    platform: Some(inspection.platform),
+                    platform,
+                    own_screen,
                     ..Default::default()
                 });
             }
             let (jpeg, width, height) = anlg_detect::encode_capture_jpeg(&image)?;
             Ok(ScreenShare {
-                platform: Some(inspection.platform),
+                platform,
                 jpeg: Some(jpeg),
                 width,
                 height,
+                own_screen,
             })
         })
     }
@@ -475,6 +496,7 @@ impl MeetingApps for DetectMeetingApps {
                             jpeg: Some(jpeg),
                             width,
                             height,
+                            own_screen: false,
                         });
                     }
                     Err(error) => {
@@ -529,6 +551,8 @@ mod tests {
             accessibility_trusted: true,
             window_title: title.map(Into::into),
             remote_screen_share: false,
+            local_screen_share: false,
+            local_share_bounds: None,
             warnings: Vec::new(),
         }
     }

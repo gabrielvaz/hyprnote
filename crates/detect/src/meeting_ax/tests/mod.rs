@@ -72,6 +72,7 @@ mod browser_detection;
 mod capture_identity;
 mod chat_scope;
 mod inspection;
+mod local_share;
 mod message_parsing;
 mod slack_huddle;
 

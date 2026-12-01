@@ -66,6 +66,15 @@ pub struct MeetingAccessibilityInspection {
     pub accessibility_trusted: bool,
     pub window_title: Option<String>,
     pub remote_screen_share: bool,
+    /// Unlocked fork: the meeting shows that this computer is presenting its own screen ("Stop
+    /// sharing", "You're presenting", Teams' "Content shared by you", the browser's
+    /// "meet.google.com is sharing your screen").
+    #[serde(default)]
+    pub local_screen_share: bool,
+    /// Unlocked fork: where a sharing toolbar or indicator outside the meeting window sits, in
+    /// global screen points. Meeting apps put it on the display being presented.
+    #[serde(default)]
+    pub local_share_bounds: Option<AxRect>,
     pub warnings: Vec<String>,
 }
 

@@ -454,6 +454,8 @@ mod tests {
             accessibility_trusted: true,
             window_title: title.map(Into::into),
             remote_screen_share: false,
+            local_screen_share: false,
+            local_share_bounds: None,
             warnings: Vec::new(),
         }
     }

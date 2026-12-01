@@ -805,7 +805,10 @@ impl ApplicationView {
                     this.schedule.flag("capture_shared_screens", false)
                         && !this.schedule.screens_off.contains(&session)
                 };
-                let Ok(on) = this.update(cx, |this, _| enabled(this)) else {
+                let Ok((on, include_own)) = this.update(cx, |this, _| {
+                    // Unlocked fork: the user's own screen while they present.
+                    (enabled(this), this.schedule.flag(OWN_SCREEN_SETTING, false))
+                }) else {
                     return;
                 };
                 if !on {
@@ -822,7 +825,7 @@ impl ApplicationView {
                         });
                     }
                 } else {
-                    let result = apps.capture_screen(reset).await;
+                    let result = apps.capture_screen(reset, include_own).await;
                     reset = false;
                     let Ok(on) = this.update(cx, |this, _| enabled(this)) else {
                         return;
@@ -1053,6 +1056,9 @@ async fn transact(
         .await
 }
 
+/// Unlocked fork: "Also capture my screen when I present".
+const OWN_SCREEN_SETTING: &str = "capture_own_shared_screen";
+
 /// Saves a captured meeting window into the note's attachments and its shared screens.
 async fn persist_screen(
     runtime: &RuntimeHandle,
@@ -1072,8 +1078,8 @@ async fn persist_screen(
         &session.0,
         &saved.id,
         share.platform.as_ref(),
-        share.width,
-        share.height,
+        (share.width, share.height),
+        share.own_screen,
         &captured_at,
         now_ms(),
     );
