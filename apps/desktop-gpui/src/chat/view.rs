@@ -280,6 +280,45 @@ pub fn overlay(
                     .child(icon("chat/HistoryIcon.svg", 14., colors.foreground))
                     .child("What did I miss?")
             });
+            // Unlocked fork: the quick asks beside "What did I miss?".
+            let quick_chips: Vec<_> = if missed {
+                super::QuickAsk::ALL
+                    .into_iter()
+                    .map(|quick| {
+                        let ask = chat.clone();
+                        div()
+                            .id(SharedString::from(format!("chat-cta-{}", quick.id())))
+                            .a11y_button(quick.label())
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .h(px(30.))
+                            .px(px(10.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(colors.border)
+                            .bg(colors.muted.opacity(0.6))
+                            .text_color(colors.foreground)
+                            .text_xs()
+                            .line_height(px(16.))
+                            .font_weight(crate::ui::theme::MEDIUM)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(colors.accent))
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                ask.update(cx, |chat, cx| {
+                                    chat.event(ChatEvent::Open, window, cx);
+                                    chat.quick_ask(quick, cx);
+                                })
+                            })
+                            .child(icon(quick.icon(), 14., colors.foreground))
+                            .child(quick.label())
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let dialog = confirm.then(|| stop_dialog(chat, window));
             Some(
                 div()
@@ -345,7 +384,8 @@ pub fn overlay(
                                             "Ask anything"
                                         },
                                     ))
-                                    .children(missed_chip),
+                                    .children(missed_chip)
+                                    .children(quick_chips),
                             ),
                     )
                     .into_any_element(),
@@ -1537,6 +1577,8 @@ impl ChatView {
         Some(
             div()
                 .flex()
+                .flex_wrap()
+                .gap(px(6.))
                 .pt_1()
                 .pb(px(6.))
                 .when(right, |view| view.px_2())
@@ -1563,7 +1605,31 @@ impl ChatView {
                         .on_click(cx.listener(|this, _, _, cx| this.what_did_i_miss(cx)))
                         .child(icon("chat/HistoryIcon.svg", 14., colors.foreground))
                         .child("What did I miss?"),
-                ),
+                )
+                // Unlocked fork: the quick asks beside "What did I miss?".
+                .children(super::QuickAsk::ALL.into_iter().map(|quick| {
+                    div()
+                        .id(SharedString::from(format!("chat-{}", quick.id())))
+                        .a11y_button(quick.label())
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .h(px(28.))
+                        .px(px(10.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.background)
+                        .text_color(colors.foreground)
+                        .text_xs()
+                        .line_height(px(16.))
+                        .font_weight(crate::ui::theme::MEDIUM)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(colors.accent))
+                        .on_click(cx.listener(move |this, _, _, cx| this.quick_ask(quick, cx)))
+                        .child(icon(quick.icon(), 14., colors.foreground))
+                        .child(quick.label())
+                })),
         )
     }
 

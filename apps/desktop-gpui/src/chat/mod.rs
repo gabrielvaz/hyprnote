@@ -777,6 +777,28 @@ impl ChatView {
         .detach();
     }
 
+    /// Unlocked fork: the quick asks beside "What did I miss?" ("Make me smart", "Suggest
+    /// questions"). Each sends its label as the question with its own instructions, in the
+    /// user's AI language, over the note's transcript and memos.
+    pub(super) fn quick_ask(&mut self, ask: QuickAsk, cx: &mut Context<Self>) {
+        if self.context.is_none() || self.model_ready(cx) != Some(true) {
+            return;
+        }
+        let refs = self.pending_refs(cx);
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let language = crate::meeting::config::preferences(&runtime)
+                .await
+                .map(|settings| settings.text("ai_language"))
+                .unwrap_or_default();
+            let pt = MissedWindow::portuguese(&language);
+            let _ = this.update(cx, |this, cx| {
+                this.submit_with(ask.label().to_owned(), refs, Some(ask.directive(pt)), cx);
+            });
+        })
+        .detach();
+    }
+
     /// A question and its answer shown without the model; neither is saved.
     fn answer_locally(&mut self, question: &str, answer: String, cx: &mut Context<Self>) {
         for (user, text) in [(true, question.to_owned()), (false, answer)] {
@@ -1586,6 +1608,48 @@ fn message_text(message: &Message) -> String {
 /// The chat system prompt with shipping's context: the mentioned notes, then the current
 /// note, then the mentioned people, organizations and folders.
 /// Unlocked fork: the "What did I miss?" chip's visible question.
+/// Unlocked fork: quick asks offered beside "What did I miss?".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum QuickAsk {
+    MakeMeSmart,
+    SuggestQuestions,
+}
+
+impl QuickAsk {
+    pub(super) const ALL: [QuickAsk; 2] = [QuickAsk::MakeMeSmart, QuickAsk::SuggestQuestions];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            QuickAsk::MakeMeSmart => "Make me smart",
+            QuickAsk::SuggestQuestions => "Suggest questions",
+        }
+    }
+
+    pub(super) fn icon(self) -> &'static str {
+        match self {
+            QuickAsk::MakeMeSmart => "chat/BrainIcon.svg",
+            QuickAsk::SuggestQuestions => "chat/LightbulbIcon.svg",
+        }
+    }
+
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            QuickAsk::MakeMeSmart => "make-me-smart",
+            QuickAsk::SuggestQuestions => "suggest-questions",
+        }
+    }
+
+    /// The instructions sent with the question, in the user's AI language.
+    fn directive(self, pt: bool) -> String {
+        match (self, pt) {
+            (QuickAsk::MakeMeSmart, true) => "## Pedido atual: \"Me deixe por dentro\"\n\nO usuário quer entrar na conversa da reunião com segurança. Com base na transcrição e nos memos, responda em português, curto e escaneável:\n\n1. **Contexto em 2 frases**: do que a reunião trata e em que ponto a conversa está agora.\n2. **Conceitos e termos**: até 5 termos, siglas, nomes ou números citados que o usuário precisa entender, cada um explicado em uma linha.\n3. **Pontos de vista**: quem defende o quê, quando houver posições diferentes.\n4. **Uma contribuição inteligente**: um comentário concreto que o usuário poderia fazer agora, ligado ao que acabou de ser dito.\n\nNão invente fatos que não estejam na transcrição; se precisar de conhecimento geral para explicar um termo, deixe claro que é contexto geral. Dê mais peso aos últimos minutos.".to_owned(),
+            (QuickAsk::MakeMeSmart, false) => "## Current request: \"Make me smart\"\n\nThe user wants to join the meeting's conversation with confidence. Using the transcript and memos, answer short and scannable:\n\n1. **Context in 2 sentences**: what the meeting is about and where the conversation is right now.\n2. **Concepts and terms**: up to 5 terms, acronyms, names or numbers mentioned that the user needs to understand, one line each.\n3. **Points of view**: who argues what, when there are different positions.\n4. **One smart contribution**: a concrete comment the user could make now, tied to what was just said.\n\nDo not invent facts that are not in the transcript; when you need general knowledge to explain a term, say it is general context. Weigh the last few minutes most.".to_owned(),
+            (QuickAsk::SuggestQuestions, true) => "## Pedido atual: \"Sugira perguntas\"\n\nSugira de 3 a 5 perguntas que o usuário poderia fazer agora na reunião, em português. Para cada uma, escreva a pergunta pronta para falar em voz alta e, abaixo, em uma linha curta, por que ela importa. Priorize: pontos que ficaram vagos, decisões sem responsável ou prazo, números ou premissas sem fonte, riscos não discutidos e próximos passos. Baseie-se principalmente nos últimos minutos da transcrição, não repita perguntas que já foram respondidas e evite perguntas genéricas.".to_owned(),
+            (QuickAsk::SuggestQuestions, false) => "## Current request: \"Suggest questions\"\n\nSuggest 3 to 5 questions the user could ask in the meeting right now. For each, write the question ready to say out loud and, below it, one short line on why it matters. Prioritize: points left vague, decisions without an owner or date, numbers or assumptions without a source, risks not discussed, and next steps. Base them mainly on the last few minutes of the transcript, do not repeat questions already answered, and avoid generic questions.".to_owned(),
+        }
+    }
+}
+
 const MISSED_LABEL: &str = "What did I miss?";
 /// The window the first "What did I miss?" in a note covers.
 const MISSED_DEFAULT_MINUTES: i64 = 3;
@@ -1829,6 +1893,19 @@ fn system_prompt(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn quick_asks_send_their_label_with_instructions_in_the_ai_language() {
+        for quick in super::QuickAsk::ALL {
+            assert!(!quick.label().is_empty());
+            assert!(quick.directive(true).starts_with("## Pedido atual"));
+            assert!(quick.directive(false).starts_with("## Current request"));
+        }
+        assert_ne!(
+            super::QuickAsk::MakeMeSmart.directive(false),
+            super::QuickAsk::SuggestQuestions.directive(false)
+        );
+    }
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use desktop_runtime::Profile;
