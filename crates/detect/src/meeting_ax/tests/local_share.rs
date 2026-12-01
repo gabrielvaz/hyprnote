@@ -165,19 +165,16 @@ fn teams_meeting_window_shows_our_own_share() {
 #[test]
 fn a_sharing_toolbar_window_points_at_the_presented_display() {
     // Zoom hides its meeting window while we share and shows a toolbar on the shared display.
-    let toolbar = vec![
-        node(0, "AXStaticText", "You are screen sharing", None),
-        {
-            let mut stop = fixture_node(1, "AXButton", "Stop Share", &[1]);
-            stop.bounds = Some(AxRect {
-                x: 2400.0,
-                y: 10.0,
-                width: 90.0,
-                height: 28.0,
-            });
-            stop
-        },
-    ];
+    let toolbar = vec![node(0, "AXStaticText", "You are screen sharing", None), {
+        let mut stop = fixture_node(1, "AXButton", "Stop Share", &[1]);
+        stop.bounds = Some(AxRect {
+            x: 2400.0,
+            y: 10.0,
+            width: 90.0,
+            height: 28.0,
+        });
+        stop
+    }];
     let mut share = LocalShare::default();
     share.observe(&MeetingPlatform::Zoom, &toolbar, false);
     assert!(share.found());
