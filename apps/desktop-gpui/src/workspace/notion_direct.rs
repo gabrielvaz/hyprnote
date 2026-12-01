@@ -41,21 +41,81 @@ pub async fn has_token() -> Result<bool> {
     Ok(token().await?.is_some())
 }
 
-async fn token() -> Result<Option<String>> {
-    tokio::task::spawn_blocking(|| {
-        let entry =
-            keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).map_err(keychain_error)?;
-        match entry.get_password() {
-            Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
-            Ok(_) | Err(keyring::Error::NoEntry) => Ok(None),
-            Err(error) => Err(keychain_error(error)),
-        }
-    })
-    .await
-    .map_err(failure)?
+/// Unlocked fork: the token lives in a file only the user can read, cached in memory. Reading
+/// the Keychain on every check made macOS ask for the login keychain password again and again:
+/// the app is signed with the fork's own certificate, so "Always Allow" did not stick across
+/// builds. The Keychain is read once, to move a token saved by an earlier build.
+static TOKEN: std::sync::Mutex<Option<Option<String>>> = std::sync::Mutex::new(None);
+
+fn token_path() -> Option<std::path::PathBuf> {
+    dirs::data_dir().map(|dir| dir.join("anarlog").join("unlocked").join("notion-token"))
 }
 
-/// Checks the token against Notion, then saves it in the Keychain.
+fn cached() -> Option<Option<String>> {
+    TOKEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+fn cache(value: Option<String>) {
+    *TOKEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(value);
+}
+
+fn write_token_file(path: &std::path::Path, value: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    std::io::Write::write_all(&mut options.open(path)?, value.as_bytes())
+}
+
+fn read_token_file(path: &std::path::Path) -> Option<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+async fn token() -> Result<Option<String>> {
+    if let Some(value) = cached() {
+        return Ok(value);
+    }
+    let value = tokio::task::spawn_blocking(|| {
+        let path = token_path();
+        if let Some(value) = path.as_deref().and_then(read_token_file) {
+            return Ok(Some(value));
+        }
+        // A token an earlier build kept in the Keychain moves to the file, once.
+        let entry =
+            keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).map_err(keychain_error)?;
+        let value = match entry.get_password() {
+            Ok(value) if !value.trim().is_empty() => Some(value.trim().to_owned()),
+            Ok(_) | Err(keyring::Error::NoEntry) => None,
+            Err(error) => return Err(keychain_error(error)),
+        };
+        if let (Some(value), Some(path)) = (&value, &path)
+            && let Err(error) = write_token_file(path, value)
+        {
+            tracing::warn!(%error, "notion_token_file_write_failed");
+        }
+        Ok(value)
+    })
+    .await
+    .map_err(failure)??;
+    cache(value.clone());
+    Ok(value)
+}
+
+/// Checks the token against Notion, then saves it.
 pub async fn save_token(value: String) -> Result<()> {
     let value = value.trim().to_owned();
     if value.is_empty() {
@@ -65,17 +125,26 @@ pub async fn save_token(value: String) -> Result<()> {
         .request(Method::GET, "/users/me", None)
         .await
         .map_err(|_| failure("Notion rejected this token"))?;
+    let saved = value.clone();
     tokio::task::spawn_blocking(move || {
-        keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
-            .and_then(|entry| entry.set_password(&value))
-            .map_err(keychain_error)
+        let path = token_path().ok_or_else(|| failure("No folder to save the Notion token in"))?;
+        write_token_file(&path, &saved).map_err(failure)
     })
     .await
-    .map_err(failure)?
+    .map_err(failure)??;
+    cache(Some(value));
+    Ok(())
 }
 
 pub async fn remove_token() -> Result<()> {
     tokio::task::spawn_blocking(|| {
+        if let Some(path) = token_path() {
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(failure(error)),
+            }
+        }
         let entry =
             keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).map_err(keychain_error)?;
         match entry.delete_credential() {
@@ -84,7 +153,9 @@ pub async fn remove_token() -> Result<()> {
         }
     })
     .await
-    .map_err(failure)?
+    .map_err(failure)??;
+    cache(None);
+    Ok(())
 }
 
 fn keychain_error(error: keyring::Error) -> desktop_runtime::ServiceError {
@@ -668,5 +739,26 @@ mod tests {
             choice(&database).unwrap().name.as_ref(),
             "Meetings · Database"
         );
+    }
+}
+
+#[cfg(test)]
+mod token_file_tests {
+    use super::*;
+
+    #[test]
+    fn the_token_file_is_private_and_trimmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("notion-token");
+        write_token_file(&path, "secret_abc").unwrap();
+        assert_eq!(read_token_file(&path).as_deref(), Some("secret_abc"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        write_token_file(&path, "  ").unwrap();
+        assert_eq!(read_token_file(&path), None);
     }
 }
