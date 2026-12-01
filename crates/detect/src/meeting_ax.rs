@@ -1595,6 +1595,49 @@ pub fn inspect_meeting_active_speakers(bundle_ids: &[String]) -> Vec<MeetingActi
         .collect()
 }
 
+/// Unlocked fork: every accessibility label the in-call meeting apps among `bundle_ids` expose,
+/// one "role | title | description | value" line per node, to see how an app shows who speaks.
+#[cfg(target_os = "macos")]
+pub fn dump_meeting_ax_labels(bundle_ids: &[String]) -> Vec<String> {
+    if !macos_accessibility_client::accessibility::application_is_trusted() {
+        return vec!["accessibility is not trusted for this process".to_owned()];
+    }
+    running_meeting_apps()
+        .into_iter()
+        .filter(|(app, _)| bundle_ids.iter().any(|id| id.trim() == app.id))
+        .flat_map(|(app, pid)| {
+            let (inspection, nodes) = inspect_app_scoped(app, pid, true);
+            let mut lines = vec![format!(
+                "## {} active_call={} nodes={}",
+                inspection.app.id,
+                inspection.active_call,
+                nodes.len()
+            )];
+            lines.extend(nodes.iter().filter_map(|node| {
+                let texts: Vec<&str> = [&node.title, &node.description, &node.value]
+                    .into_iter()
+                    .map(|text| text.as_deref().unwrap_or("").trim())
+                    .collect();
+                texts.iter().any(|text| !text.is_empty()).then(|| {
+                    format!(
+                        "{} | {} | {} | {}",
+                        node.role.as_deref().unwrap_or("?"),
+                        texts[0],
+                        texts[1],
+                        texts[2]
+                    )
+                })
+            }));
+            lines
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn dump_meeting_ax_labels(_bundle_ids: &[String]) -> Vec<String> {
+    Vec::new()
+}
+
 #[cfg(not(target_os = "macos"))]
 pub fn inspect_meeting_active_speakers(_bundle_ids: &[String]) -> Vec<MeetingActiveSpeakers> {
     Vec::new()

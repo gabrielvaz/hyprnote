@@ -38,8 +38,9 @@ use crate::editor::AttachmentService;
 use crate::platform::windows::{Frame, FrameWindow};
 use crate::ui::{a11y::Accessible, scroll::BottomAnchor};
 
-/// Room around the pill and the card for their shadows.
-pub const INSET: f32 = 10.;
+/// Room around the pill and the card for their shadows. Unlocked fork: wide enough for the
+/// soft ambient shadow's blur, which a 10px room clipped into a visible box.
+pub const INSET: f32 = 24.;
 const PANEL_GAP: f32 = 8.;
 const DRAG_THRESHOLD: f32 = 3.;
 /// A pill released this close to a screen's left or right edge snaps to it.
@@ -956,13 +957,7 @@ impl MeetingCompanion {
             .bg(rgb(PILL_BG))
             .border_1()
             .border_color(gpui::white().opacity(0.12))
-            .shadow(vec![BoxShadow {
-                color: gpui::black().opacity(0.35),
-                offset: point(px(0.), px(3.)),
-                blur_radius: px(8.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
+            .shadow(soft_shadow())
             .child(
                 button("companion-open-note", "Open meeting note", false)
                     .child(icon(
@@ -1059,13 +1054,7 @@ impl MeetingCompanion {
             .border_1()
             .border_color(gpui::white().opacity(0.1))
             .text_color(gpui::white())
-            .shadow(vec![BoxShadow {
-                color: gpui::black().opacity(0.4),
-                offset: point(px(0.), px(4.)),
-                blur_radius: px(8.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
+            .shadow(soft_shadow())
             // Clicks inside the card never start a pill drag.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     }
@@ -1944,4 +1933,25 @@ mod tests {
         assert_eq!((clamped.x, clamped.y), (1., 0.));
         assert_eq!(PillPlacement::from_json(&json!({ "x": 0.5 })), None);
     }
+}
+
+/// Unlocked fork: a soft two-layer shadow for the pill and its card, a wide faint ambient
+/// shadow plus a tight contact shadow, that fits in the `INSET` room around them.
+fn soft_shadow() -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: gpui::black().opacity(0.16),
+            offset: point(px(0.), px(8.)),
+            blur_radius: px(14.),
+            spread_radius: px(-2.),
+            inset: false,
+        },
+        BoxShadow {
+            color: gpui::black().opacity(0.22),
+            offset: point(px(0.), px(1.)),
+            blur_radius: px(3.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+    ]
 }

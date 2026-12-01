@@ -36,6 +36,12 @@ fn main() {
             }
         }
 
+        // Unlocked fork: with ANLG_AX_DUMP=1, every label the app exposes.
+        if std::env::var_os("ANLG_AX_DUMP").is_some() {
+            for line in detect::dump_meeting_ax_labels(&[inspection.app.id.clone()]) {
+                println!("  ax {line}");
+            }
+        }
         // Unlocked fork: who the app shows speaking, as the recorder's speaker timeline reads it.
         for speakers in detect::inspect_meeting_active_speakers(&[inspection.app.id.clone()]) {
             println!(
