@@ -19,7 +19,15 @@ use super::store::TranscriptStore;
 use super::store::{statement, string};
 
 pub type RecoveryResolver =
-    Arc<dyn Fn(SessionId, PathBuf) -> BoxFuture<'static, Result<BatchParams>> + Send + Sync>;
+    Arc<dyn Fn(SessionId, PathBuf) -> BoxFuture<'static, Result<RecoveryRequest>> + Send + Sync>;
+
+/// A chunk's batch request, with the dictionary its words are corrected with.
+#[derive(Clone)]
+pub struct RecoveryRequest {
+    pub params: BatchParams,
+    /// Unlocked fork: the user's dictionary terms (see `super::dictionary`).
+    pub dictionary: Vec<String>,
+}
 
 pub struct InterruptedCapture {
     pub session: SessionId,
@@ -753,10 +761,12 @@ impl Recovery {
             chunk.capture_started_at as i64 - snapshot.started_at + chunk.audio_start_ms as i64;
         let before = snapshot.words;
         let path = PathBuf::from(&chunk.path);
-        let params = tokio::select! {
+        let RecoveryRequest { params, dictionary } = tokio::select! {
             _ = self.cancellation.cancelled() => return Err(ServiceError::Cancelled),
             result = resolver(session.clone(), path.clone()) => result?,
         };
+        let dictionary = anlg_transcript::dictionary::Dictionary::new(&dictionary);
+        let guard = super::dictionary::SpellGuard::new(&params.languages);
         if params.session_id != session.0.as_ref()
             || std::path::Path::new(&params.file_path) != path
         {
@@ -774,7 +784,8 @@ impl Recovery {
                 result = run_batch(Arc::new(BatchAdapter(self.cancellation.clone())), params.clone()) => result.map_err(failure)?,
             };
             self.check(generation)?;
-            let (words, hints) = recovery_words(output, &chunk.id, offset)?;
+            let (mut words, mut hints) = recovery_words(output, &chunk.id, offset)?;
+            super::dictionary::correct_recovery(&mut words, &mut hints, &dictionary, &guard);
             if !words.is_empty()
                 || !gaps.iter().any(|gap| gap.end > gap.start)
                 || chunk_is_silent(path.clone()).await

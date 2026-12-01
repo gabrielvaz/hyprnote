@@ -312,7 +312,12 @@ pub async fn transcribe(
             result.map_err(|error| failed(error.to_string()))?
         }
     };
-    Ok(text(&output.response))
+    // Unlocked fork: engines that ignore keywords spell dictionary terms by ear.
+    Ok(crate::meeting::dictionary::correct_text(
+        &text(&output.response),
+        &anlg_transcript::dictionary::Dictionary::new(request.keywords()),
+        &crate::meeting::dictionary::SpellGuard::new(&request.languages()),
+    ))
 }
 
 /// The recording's words in spoken order as one line.

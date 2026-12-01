@@ -80,6 +80,10 @@ pub struct Transcription {
     pub response: Response,
     pub provider: String,
     pub model: String,
+    /// Unlocked fork: the dictionary terms and spoken languages the saved words are corrected
+    /// with (engines that ignore keywords spell terms by ear).
+    pub dictionary: Vec<String>,
+    pub languages: Vec<anlg_language::Language>,
 }
 
 /// Batch transcription of one session's audio file; a fake replaces the provider in tests.
@@ -197,6 +201,8 @@ pub fn provider_transcriber(services: ProviderServices) -> Transcriber {
                     response: output.response,
                     provider,
                     model,
+                    dictionary: super::dictionary::terms(&request.preferences),
+                    languages: request.languages(),
                 })
             })
         },
@@ -415,7 +421,13 @@ pub async fn transcribe(
         return Err(ServiceError::Cancelled);
     }
     let provider_for_event = output.provider.clone();
-    let (words, hints) = stored_words(&output.response, &output.provider);
+    let (mut words, mut hints) = stored_words(&output.response, &output.provider);
+    super::dictionary::correct_stored(
+        &mut words,
+        &mut hints,
+        &anlg_transcript::dictionary::Dictionary::new(&output.dictionary),
+        &super::dictionary::SpellGuard::new(&output.languages),
+    );
     if words.is_empty() {
         crate::telemetry::track(
             "transcription_failed",
@@ -1751,6 +1763,8 @@ mod tests {
                         response,
                         provider: "deepgram".into(),
                         model: "nova-3".into(),
+                        dictionary: Vec::new(),
+                        languages: Vec::new(),
                     })
                 })
             },
@@ -1831,6 +1845,8 @@ mod tests {
                         },
                         provider: "deepgram".into(),
                         model: "nova-3".into(),
+                        dictionary: Vec::new(),
+                        languages: Vec::new(),
                     })
                 })
             },
