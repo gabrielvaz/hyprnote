@@ -11,6 +11,7 @@ use gpui::{
 use super::{
     ChatView, Entry, Phase, markdown, state,
     store::Display,
+    transition::{self, Frame, Transition},
     voice::{self, VoicePhase},
 };
 use crate::ui::a11y::Accessible;
@@ -23,7 +24,8 @@ use crate::{
 const FLOATING_MAX_WIDTH: f32 = 650.;
 const CTA_MAX_WIDTH: f32 = 640.;
 const RIGHT_PANEL_MIN_WIDTH: f32 = 320.;
-const REVEAL: Duration = Duration::from_millis(70);
+/// The closed pill sits this much higher than the open panel's bottom edge (12px vs 7px).
+const PILL_LIFT: f32 = 5.;
 
 fn dark(window: &Window) -> bool {
     matches!(
@@ -281,6 +283,21 @@ pub fn overlay(
                     .child("What did I miss?")
             });
             let dialog = confirm.then(|| stop_dialog(chat, window));
+            // Unlocked fork: a just-closed panel shrinks back into the pill over it.
+            let collapsing = transition_frame(state, Transition::Closing)
+                .filter(|_| state.panel_height.get() > 0.)
+                .map(|frame| {
+                    window.request_animation_frame();
+                    let panel = animated_panel(
+                        floating_panel(chat, cx),
+                        frame,
+                        state.panel_height.get(),
+                        f32::from(height),
+                        floating_width(route),
+                        window,
+                    );
+                    floating_frame(lift).child(panel)
+                });
             Some(
                 div()
                     .absolute()
@@ -348,92 +365,48 @@ pub fn overlay(
                                     .children(missed_chip),
                             ),
                     )
+                    .children(collapsing)
                     .into_any_element(),
             )
         }
         ChatMode::FloatingOpen => {
             let close = chat.clone();
-            // The open panel keeps the note column's width, like its closed pill.
-            let panel_width = if matches!(route, Route::Session(_)) {
-                crate::ui::NOTE_MAX_WIDTH - px(24.)
-            } else {
-                px(FLOATING_MAX_WIDTH)
-            };
             let state = chat.read(cx);
-            let measured = state.panel_height.clone();
-            let height = measured.get();
-            // The panel grows upward from its composer; closing is instant.
-            let reveal = state
-                .revealed_at
-                .filter(|at| height > 0. && at.elapsed() < REVEAL)
-                .map(|_| state.reveals);
-            let panel = div()
-                .id("chat-floating-panel")
-                .occlude()
-                .w_full()
-                .max_w(panel_width)
-                .when(reveal.is_none(), |view| view.max_h_full())
-                .when(reveal.is_some(), |view| view.h(px(height)).flex_shrink_0())
-                .flex()
-                .flex_col()
-                .min_h_0()
-                .overflow_hidden()
-                .rounded(px(12.))
-                .border_1()
-                .border_color(colors.border.opacity(0.7))
-                .border_t_1()
-                .bg(if dark(window) {
-                    rgb(0x202020).into()
-                } else {
-                    Hsla::from(rgb(0xf4f4f5))
-                })
-                .shadow(vec![shadow(
-                    if dark(window) { 16. } else { 12. },
-                    if dark(window) { 40. } else { 32. },
-                    if dark(window) { 0.4 } else { 0.14 },
-                )])
-                .child(chat.clone())
-                .child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, (), _, _| measured.set(f32::from(bounds.size.height)),
-                    )
-                    .absolute()
-                    .inset_0(),
-                );
-            let panel = match reveal {
-                Some(generation) => {
-                    const START: f32 = 45.;
-                    div()
-                        .w_full()
-                        .max_w(panel_width)
-                        .flex()
-                        .flex_col()
-                        .justify_end()
-                        .overflow_hidden()
-                        .child(panel)
-                        .with_animation(
-                            ("chat-reveal", generation),
-                            Animation::new(REVEAL),
-                            move |view, delta| view.h(px(START + (height - START) * delta)),
-                        )
-                        .into_any_element()
-                }
-                None => panel.into_any_element(),
+            let height = state.panel_height.get();
+            // Unlocked fork: the pill grows into the panel, then its content fades in. A panel
+            // never measured yet draws one invisible frame first, to learn its height.
+            let opening = transition_frame(state, Transition::Opening);
+            if opening.is_some() {
+                window.request_animation_frame();
+            }
+            let panel = floating_panel(chat, cx).occlude();
+            let panel = match opening {
+                Some(_) if height <= 0. => panel
+                    .w_full()
+                    .max_w(floating_width(route))
+                    .max_h_full()
+                    .map(|panel| panel_chrome(panel, window))
+                    .opacity(0.)
+                    .into_any_element(),
+                Some(frame) => animated_panel(
+                    panel,
+                    frame,
+                    height,
+                    pill_height(route),
+                    floating_width(route),
+                    window,
+                ),
+                None => panel
+                    .w_full()
+                    .max_w(floating_width(route))
+                    .max_h_full()
+                    .map(|panel| panel_chrome(panel, window))
+                    .into_any_element(),
             };
             Some(
-                div()
+                floating_frame(lift)
                     .id("chat-floating-frame")
-                    .absolute()
-                    .inset_0()
                     .occlude()
-                    .flex()
-                    .flex_col()
-                    .justify_end()
-                    .items_center()
-                    .px(px(11.))
-                    .pt(px(46.))
-                    .pb(px(7.) + lift)
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         close.update(cx, |chat, cx| {
                             if chat.draft_empty(cx) {
@@ -447,6 +420,136 @@ pub fn overlay(
         }
         _ => None,
     }
+}
+
+/// The open panel keeps the note column's width, like its closed pill.
+fn floating_width(route: &Route) -> gpui::Pixels {
+    if matches!(route, Route::Session(_)) {
+        crate::ui::NOTE_MAX_WIDTH - px(24.)
+    } else {
+        px(FLOATING_MAX_WIDTH)
+    }
+}
+
+/// The closed pill's height on `route`, where the open transition starts.
+fn pill_height(route: &Route) -> f32 {
+    if matches!(route, Route::Session(_)) {
+        50.
+    } else {
+        40.
+    }
+}
+
+/// The running `kind` transition's current frame, if any.
+fn transition_frame(chat: &ChatView, kind: Transition) -> Option<Frame> {
+    chat.transition
+        .filter(|(running, _)| *running == kind)
+        .and_then(|(_, at)| kind.frame_at(at.elapsed()))
+}
+
+/// The area the floating panel sits in, anchored to the bottom of the main surface.
+fn floating_frame(lift: gpui::Pixels) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .flex_col()
+        .justify_end()
+        .items_center()
+        .px(px(11.))
+        .pt(px(46.))
+        .pb(px(7.) + lift)
+}
+
+fn panel_background(window: &Window) -> Hsla {
+    if dark(window) {
+        rgb(0x202020).into()
+    } else {
+        rgb(0xf4f4f5).into()
+    }
+}
+
+/// The floating panel's rounded card: border, background and shadow.
+fn panel_chrome<E: Styled>(element: E, window: &Window) -> E {
+    let colors = theme(window);
+    element
+        .rounded(px(12.))
+        .border_1()
+        .border_color(colors.border.opacity(0.7))
+        .bg(panel_background(window))
+        .shadow(vec![shadow(
+            if dark(window) { 16. } else { 12. },
+            if dark(window) { 40. } else { 32. },
+            if dark(window) { 0.4 } else { 0.14 },
+        )])
+}
+
+/// The floating chat, measuring its painted height into `panel_height`. Callers size it and
+/// add its chrome.
+fn floating_panel(chat: &Entity<ChatView>, cx: &App) -> Stateful<Div> {
+    let measured = chat.read(cx).panel_height.clone();
+    div()
+        .id("chat-floating-panel")
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .overflow_hidden()
+        .child(chat.clone())
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), _, _| measured.set(f32::from(bounds.size.height)),
+            )
+            .absolute()
+            .inset_0(),
+        )
+}
+
+/// Unlocked fork: the floating panel mid-transition. A card (the panel's chrome) grows from
+/// the pill's height to the panel's, anchored at the bottom and rising from the pill's
+/// baseline; the panel inside keeps its full height and is revealed by the card, and a
+/// cover in the card's colour fades its content.
+// The cover must follow the fork's rounded card, or its corners show past the card's.
+#[allow(clippy::disallowed_methods)]
+fn animated_panel(
+    panel: Stateful<Div>,
+    frame: Frame,
+    height: f32,
+    pill: f32,
+    width: gpui::Pixels,
+    window: &Window,
+) -> AnyElement {
+    let card = transition::lerp(pill.min(height), height, frame.grow);
+    let card = div()
+        .relative()
+        .w_full()
+        .max_w(width)
+        .h(px(card))
+        .flex_shrink_0()
+        .mb(px(PILL_LIFT * (1. - frame.grow)))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .overflow_hidden()
+        .opacity(frame.shell);
+    panel_chrome(card, window)
+        // A transparent border keeps the content where the finished panel draws it.
+        .child(
+            panel
+                .w_full()
+                .h(px(height))
+                .flex_shrink_0()
+                .border_1()
+                .border_color(gpui::transparent_black()),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(12.))
+                .bg(panel_background(window).opacity(1. - frame.content)),
+        )
+        .into_any_element()
 }
 
 /// Unlocked fork: four bars on the record button, driven by the note's live audio level

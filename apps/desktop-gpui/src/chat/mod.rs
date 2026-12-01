@@ -10,6 +10,7 @@ pub mod search;
 pub mod state;
 pub mod store;
 mod tools_view;
+mod transition;
 mod view;
 pub mod voice;
 
@@ -161,10 +162,9 @@ pub struct ChatView {
     pub(crate) markdown: markdown::Interaction,
     right_fraction: f32,
     restore_sidebar: bool,
-    /// When the floating panel last opened, for its reveal animation, and how many times.
-    revealed_at: Option<std::time::Instant>,
-    reveals: u64,
-    /// The floating panel's height when last painted; the reveal runs up to it.
+    /// Unlocked fork: the floating panel's running open or close transition and when it began.
+    transition: Option<(transition::Transition, std::time::Instant)>,
+    /// The floating panel's height when last painted; the transition runs to and from it.
     panel_height: std::rc::Rc<std::cell::Cell<f32>>,
     /// Focus moves to the composer in the frame that first draws it; a handle focused while
     /// undrawn loses focus to the workspace.
@@ -265,8 +265,7 @@ impl ChatView {
             markdown: markdown::Interaction::default(),
             right_fraction: 0.3,
             restore_sidebar: false,
-            revealed_at: None,
-            reveals: 0,
+            transition: None,
             panel_height: Default::default(),
             focus_composer: false,
             voice: voice::VoicePhase::Idle,
@@ -309,7 +308,12 @@ impl ChatView {
             return;
         }
         let opened = !self.mode.is_open() && mode.is_open();
+        // Unlocked fork: closing the floating panel shrinks it back into the pill.
+        let collapsed = self.mode == ChatMode::FloatingOpen && mode == ChatMode::FloatingClosed;
         self.set_mode(mode, cx);
+        if collapsed {
+            self.transition = Some((transition::Transition::Closing, std::time::Instant::now()));
+        }
         if mode.is_open() {
             if opened {
                 self.refresh_model(cx);
@@ -331,10 +335,9 @@ impl ChatView {
             if !self.mode.is_open() && mode.is_open() {
                 self.scroll.pin();
             }
-            if mode == ChatMode::FloatingOpen {
-                self.revealed_at = Some(std::time::Instant::now());
-                self.reveals += 1;
-            }
+            // Unlocked fork: navigation closes without a transition; opening grows the pill.
+            self.transition = (mode == ChatMode::FloatingOpen)
+                .then(|| (transition::Transition::Opening, std::time::Instant::now()));
         }
         self.mode = mode;
         if !mode.is_open() {
@@ -374,6 +377,8 @@ impl ChatView {
         self.route = route;
         self.set_mode(mode, cx);
         if self.context != previous {
+            // Unlocked fork: another conversation has another height; measure it afresh.
+            self.panel_height.set(0.);
             self.threads
                 .remember(previous, self.group.clone(), &self.draft_key);
             self.show_context_thread(cx);
