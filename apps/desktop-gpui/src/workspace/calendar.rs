@@ -24,7 +24,7 @@ use super::{
     mutations::{failure, statement, transaction},
 };
 use crate::ui::a11y::Accessible;
-use crate::ui::theme::{Theme, monospace_font, theme};
+use crate::ui::theme::{Theme, theme};
 
 const COMPACT_PAST_DAYS: u64 = 42;
 const COMPACT_FUTURE_DAYS: u64 = 42;
@@ -1243,7 +1243,7 @@ impl CalendarView {
                         div()
                             .ml_auto()
                             .flex_shrink_0()
-                            .font_family(monospace_font(cx))
+                            .font_features(crate::ui::theme::tabular_numbers())
                             .text_color(colors.muted_foreground)
                             .child(start),
                     )

@@ -1308,6 +1308,10 @@ impl EditorPane {
             .map(|resize| resize.width);
         let controls = !self.read_only && (hovered || selected || draft.is_some());
         let percent = image_width(node);
+        let measured = match draft {
+            Some(width) => Some(width),
+            None => self.image_widths.get(&id).copied(),
+        };
         let entity = cx.entity();
         let handle = |left: bool, cx: &mut Context<Self>| {
             div()
@@ -1389,10 +1393,16 @@ impl EditorPane {
                             cx.notify();
                         }),
                     )
+                    // GPUI sizes an image's height from its pixel size unless its width is
+                    // absolute, so a relative width left a pasted (2x) screenshot in a box
+                    // twice as tall, with blank bands above and below. Use the measured
+                    // column width so the height follows the image's aspect ratio.
                     .child(
                         gpui::img(source)
-                            .w_full()
-                            .bg(colors.card)
+                            .map(|image| match measured {
+                                Some(width) => image.w(width),
+                                None => image.w_full(),
+                            })
                             .object_fit(gpui::ObjectFit::Contain),
                     )
                     // `ring-1 ring-offset-2`: a 1px ring 2px outside the image.
@@ -1404,9 +1414,10 @@ impl EditorPane {
                                 .left(px(-3.))
                                 .right(px(-3.))
                                 .bottom(px(-3.))
+                                .rounded(px(4.))
                                 .border_1()
                                 .border_color(if selected {
-                                    colors.foreground.opacity(0.55)
+                                    colors.muted_foreground.opacity(0.45)
                                 } else {
                                     colors.border
                                 }),
@@ -1418,8 +1429,11 @@ impl EditorPane {
                     .child(
                         canvas(
                             move |bounds, _, cx| {
-                                entity.update(cx, |this, _| {
-                                    this.image_widths.insert(id, bounds.size.width);
+                                entity.update(cx, |this, cx| {
+                                    let width = bounds.size.width;
+                                    if this.image_widths.insert(id, width) != Some(width) {
+                                        cx.notify();
+                                    }
                                 })
                             },
                             |_, _, _, _| {},

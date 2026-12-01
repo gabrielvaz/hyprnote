@@ -45,6 +45,13 @@ const STREAMING_PROVIDERS: &[&str] = &[
     "google_generative_ai",
 ];
 
+/// Whether a dictation with these settings can have a live preview at all, known before any
+/// connection: a provider `run` streams to, or the on-device Apple Speech preview. Without
+/// either the panel opens as the compact pill instead of expanding and collapsing again.
+pub fn possible(provider: &str, apple_speech: bool) -> bool {
+    apple_speech || STREAMING_PROVIDERS.contains(&provider)
+}
+
 /// Whether `run` can stream to this provider at this address (local engines like Soniqo use
 /// a pseudo-URL the realtime clients cannot reach).
 pub fn streams(provider: &str, base_url: &str) -> bool {
@@ -445,6 +452,13 @@ mod tests {
         assert!(!streams("soniqo", "soniqo://local"));
         assert!(!streams("anarlog", "soniqo://local"));
         assert!(!streams("unsupported", "https://example.test"));
+    }
+
+    #[test]
+    fn a_local_engine_without_apple_speech_has_no_preview() {
+        assert!(!possible("soniqo", false));
+        assert!(possible("soniqo", true));
+        assert!(possible("deepgram", false));
     }
 
     #[test]

@@ -105,13 +105,16 @@ pub async fn speech_span(
 
 /// Unlocked fork: how many finished minutes of this note's recording still wait for
 /// transcription (its recovery chunks). The minute being recorded isn't one of them.
+/// Runs on the runtime: `Recovery::chunks` uses `tokio::task::spawn_blocking`, which panics
+/// (and aborts the app) when awaited from a GPUI task outside a Tokio context.
 pub async fn pending_audio_chunks(runtime: &RuntimeHandle, session: SessionId) -> Result<usize> {
-    let vault = runtime
-        .submit(|services| async move { Ok(services.vault.clone()) })?
+    runtime
+        .service(move |services| async move {
+            let directory = super::retention::session_directory(&services.vault, &session)?;
+            Ok(super::recovery::Recovery::chunks(directory).await?.len())
+        })?
         .receive()
-        .await?;
-    let directory = super::retention::session_directory(&vault, &session)?;
-    Ok(super::recovery::Recovery::chunks(directory).await?.len())
+        .await
 }
 
 enum SummaryRequest {

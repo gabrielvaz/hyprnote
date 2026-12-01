@@ -492,8 +492,14 @@ impl Dictation {
             self.text("current_stt_model"),
             self.flag("live_preview_apple_speech")
         );
+        let impossible = !preview::possible(
+            &self.text("current_stt_provider"),
+            self.flag("live_preview_apple_speech"),
+        );
         let preview_unavailable = live_preview
-            && (unconfigured || self.preview_unavailable.as_deref() == Some(preview_key.as_str()));
+            && (unconfigured
+                || impossible
+                || self.preview_unavailable.as_deref() == Some(preview_key.as_str()));
         let in_app = in_app_target(cx);
         let (sender, mut updates) = futures::channel::mpsc::unbounded();
         let updates_task = {

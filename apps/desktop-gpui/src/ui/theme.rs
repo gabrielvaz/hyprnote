@@ -4,9 +4,21 @@ use gpui::{
 
 include!(concat!(env!("OUT_DIR"), "/tokens.rs"));
 
-/// The primary accent (Tailwind blue-500) for non-recording highlights such as the dictation
-/// pill's waveform. Recording indicators keep their own red. Switch it here to restyle them all.
-pub const ACCENT_PRIMARY: u32 = 0x3b82f6;
+/// The primary accent for non-recording highlights such as the summary loader. Recording
+/// indicators keep their own red. Unlocked fork: the Anarlog logo's colors instead of
+/// Tailwind blue, its dark brown glyph on light surfaces and its yellow on dark ones.
+pub const ACCENT_PRIMARY: u32 = 0x4f3d1e;
+/// The logo's yellow, for the accent on dark surfaces (the dictation pill, dark mode).
+pub const ACCENT_ON_DARK: u32 = 0xffe08b;
+
+/// The logo accent that reads on `background`.
+pub fn accent_on(background: gpui::Hsla) -> gpui::Hsla {
+    if background.l < 0.5 {
+        gpui::rgb(ACCENT_ON_DARK).into()
+    } else {
+        gpui::rgb(ACCENT_PRIMARY).into()
+    }
+}
 
 /// Tailwind's `font-medium`. font-kit reads San Francisco's Medium face as weight 530, so a
 /// 500 request would fall back to Regular there.
@@ -27,12 +39,13 @@ impl Global for UiFonts {}
 
 impl UiFonts {
     pub fn init(cx: &mut App) {
-        // Shipping's `system-ui` and `ui-monospace` are San Francisco and SF Mono. Core Text
-        // resolves these private names, but they are absent from the listed families.
+        // Shipping's `system-ui` is San Francisco. Core Text resolves this private name, but it
+        // is absent from the listed families. Unlocked fork: the Mac app uses only SF Pro and
+        // New York, so code, shortcuts and times also use SF Pro instead of SF Mono.
         let fonts = if cfg!(target_os = "macos") {
             Self {
                 sans: ".SystemUIFont".into(),
-                mono: ".AppleSystemUIFontMonospaced".into(),
+                mono: ".SystemUIFont".into(),
                 serif: resolve_serif(
                     cx.text_system(),
                     &[
@@ -131,6 +144,12 @@ pub fn serif_font(cx: &App) -> SharedString {
 
 pub fn system_font(cx: &App) -> SharedString {
     cx.global::<UiFonts>().sans.clone()
+}
+
+/// San Francisco's tabular figures (`tnum`): times and counts keep their columns aligned in
+/// the UI font, so they need not switch to the monospace font.
+pub fn tabular_numbers() -> gpui::FontFeatures {
+    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
 }
 
 pub fn monospace_font(cx: &App) -> SharedString {

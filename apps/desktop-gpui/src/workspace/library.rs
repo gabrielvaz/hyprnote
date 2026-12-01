@@ -19,7 +19,7 @@ use crate::meeting::{
     widgets::{dancing_sticks, spinner as spinner_icon},
 };
 use crate::ui::input::{InputEvent, TextInput};
-use crate::ui::theme::{Theme, monospace_font, theme};
+use crate::ui::theme::{Theme, tabular_numbers, theme};
 
 const HEADING_HEIGHT: f32 = 28.;
 /// Space above every date heading after the first, separating it from the previous day's notes.
@@ -605,7 +605,7 @@ impl LibraryView {
             Some(Row::Now { above, below }) => div()
                 .pt(px(above))
                 .pb(px(below))
-                .child(self.now_line(None, cx))
+                .child(self.now_line(None))
                 .into_any_element(),
             Some(Row::Item { item, indicator }) => {
                 let element = self.render_item(item, date_grouping, colors, cx);
@@ -613,7 +613,7 @@ impl LibraryView {
                     Some(position) => div()
                         .relative()
                         .child(element)
-                        .child(self.now_line(Some(position), cx))
+                        .child(self.now_line(Some(position)))
                         .into_any_element(),
                     None => element,
                 }
@@ -623,7 +623,7 @@ impl LibraryView {
 
     /// The red current-time line; `inside` positions it over an ongoing item. A live recording
     /// in the timeline replaces the line with an invisible anchor, as in the shipping app.
-    fn now_line(&self, inside: Option<f32>, cx: &Context<Self>) -> gpui::Div {
+    fn now_line(&self, inside: Option<f32>) -> gpui::Div {
         let live = self
             .page
             .items
@@ -675,7 +675,7 @@ impl LibraryView {
                                     .bg(rgb(RED_500))
                                     .px_2()
                                     .py(px(2.))
-                                    .font_family(monospace_font(cx))
+                                    .font_features(tabular_numbers())
                                     .text_size(px(11.))
                                     .line_height(px(14.))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -975,7 +975,7 @@ impl LibraryView {
             .when(!time.is_empty(), |view| {
                 view.child(
                     div()
-                        .font_family(monospace_font(cx))
+                        .font_features(tabular_numbers())
                         .text_xs()
                         .line_height(px(16.))
                         .text_color(secondary)

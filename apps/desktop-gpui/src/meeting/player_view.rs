@@ -362,6 +362,7 @@ impl Render for PlayerView {
                 .items_center()
                 .gap_1()
                 .font_family(mono.clone())
+                .font_features(crate::ui::theme::tabular_numbers())
                 .text_xs()
                 .line_height(px(16.))
                 .text_color(colors.muted_foreground)
@@ -388,6 +389,7 @@ impl Render for PlayerView {
                     .cursor_pointer()
                     .hover(|style| style.bg(colors.accent))
                     .font_family(mono.clone())
+                    .font_features(crate::ui::theme::tabular_numbers())
                     .text_xs()
                     .text_color(colors.muted_foreground)
                     .child(format!("{}x", self.snapshot.rate))
@@ -461,6 +463,7 @@ impl Render for PlayerView {
                                 .px_3()
                                 .py_1()
                                 .font_family(mono.clone())
+                                .font_features(crate::ui::theme::tabular_numbers())
                                 .text_xs()
                                 .cursor_pointer()
                                 .text_color(if current {

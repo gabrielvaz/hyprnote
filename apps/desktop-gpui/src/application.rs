@@ -812,6 +812,13 @@ impl ApplicationView {
                     self.capture_started = None;
                     crate::telemetry::track("recording_failed", &[]);
                     lock::capture_ended(&session, cx);
+                    // Unlocked fork: a capture that fails while finishing (one minute of audio
+                    // its batch provider could not transcribe) still has the rest of the
+                    // meeting's words. The summary is written from them, as after a saved
+                    // capture; the failed audio stays on disk for recovery. A capture that
+                    // failed before any speech has no words, so `auto_summary` skips it.
+                    crate::meeting::upload::Uploads::global(cx)
+                        .update(cx, |uploads, cx| uploads.capture_finished(session, cx));
                 }
             }
         }

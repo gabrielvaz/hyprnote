@@ -334,7 +334,7 @@ impl DictationBar {
         } else {
             0.
         };
-        let accent: Hsla = rgb(crate::ui::theme::ACCENT_PRIMARY).into();
+        let accent: Hsla = rgb(crate::ui::theme::ACCENT_ON_DARK).into();
         let cancel = self
             .round_button(
                 "dictation-cancel",

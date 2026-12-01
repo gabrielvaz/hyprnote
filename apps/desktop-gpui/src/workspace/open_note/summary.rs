@@ -835,7 +835,10 @@ impl NoteView {
         if let Some(job) = job {
             return Some(match &job.error {
                 Some(error) => self.enhance_error(error.clone(), colors, cx),
-                None => self.streaming(job, title, colors),
+                None => {
+                    let serif = crate::ui::theme::serif_font(cx);
+                    self.streaming(job, title, serif, colors)
+                }
             });
         }
         // Shipping's `shouldShowEmptySummaryConfigError`.
@@ -987,7 +990,13 @@ impl NoteView {
     }
 
     /// Shipping's `StreamingView`.
-    fn streaming(&self, job: &SummaryJob, title: &str, colors: Theme) -> AnyElement {
+    fn streaming(
+        &self,
+        job: &SummaryJob,
+        title: &str,
+        serif: SharedString,
+        colors: Theme,
+    ) -> AnyElement {
         let local = self.model.is_some_and(|model| model.local);
         let frame = div().px_3().pt_2().pb_2();
         if job.text.trim().is_empty() {
@@ -1011,7 +1020,7 @@ impl NoteView {
                 .child(
                     div()
                         .mb_5()
-                        .child(loading_wave(rgb(crate::ui::theme::ACCENT_PRIMARY).into())),
+                        .child(loading_wave(crate::ui::theme::accent_on(colors.background))),
                 )
                 .child(
                     div()
@@ -1040,14 +1049,21 @@ impl NoteView {
                 )
                 .into_any_element();
         }
-        frame
+        // Unlocked fork: the streaming summary uses the note's layout (the editor's centered
+        // 720px column, New York title, softer body, "#" heading gutter and dot bullets), so
+        // the text does not jump when the finished summary replaces it.
+        let column = div()
+            .w_full()
+            .max_w(crate::ui::NOTE_MAX_WIDTH)
             .child(
                 div()
+                    .pt(px(24.))
                     .mb_4()
-                    .min_h(px(30.))
-                    .text_size(px(24.))
-                    .line_height(px(30.))
-                    .font_weight(FontWeight::BOLD)
+                    .min_h(px(38.))
+                    .text_size(px(31.))
+                    .line_height(px(38.))
+                    .font_family(serif)
+                    .font_weight(FontWeight::NORMAL)
                     .map(|view| {
                         if title.trim().is_empty() {
                             view.child(pulse(
@@ -1066,33 +1082,74 @@ impl NoteView {
                 markdown_blocks(&job.text)
                     .into_iter()
                     .map(|(level, depth, text)| {
-                        let (size, line, weight) = match level {
-                            1 => (20., 28., FontWeight::BOLD),
-                            2 => (18., 26., FontWeight::SEMIBOLD),
-                            3 => (16., 24., FontWeight::SEMIBOLD),
-                            _ => (16., 24., FontWeight::NORMAL),
+                        let heading = level > 0;
+                        let size = match level {
+                            1 | 2 => 17.,
+                            _ => 16.,
                         };
+                        let line = 24.;
+                        let extra_top = if heading {
+                            24.
+                        } else if depth > 0 {
+                            2.
+                        } else {
+                            0.
+                        };
+                        let pad_top = size * 0.125 + extra_top;
+                        let text_left = depth as f32 * 24.;
+                        let first_line_center = pad_top + line / 2.;
                         div()
                             .relative()
-                            .py(px(size * 0.125))
-                            .pl(px(depth as f32 * 24.))
+                            .pt(px(pad_top))
+                            .pb(px(size * 0.125))
+                            .pl(px(text_left))
                             .text_size(px(size))
                             .line_height(px(line))
-                            .font_weight(weight)
-                            .text_color(colors.foreground)
-                            .when(depth > 0, |view| {
+                            .font_weight(if heading {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if heading {
+                                colors.foreground
+                            } else {
+                                colors.foreground.opacity(0.84)
+                            })
+                            .when(heading, |view| {
                                 view.child(
                                     div()
                                         .absolute()
-                                        .left(px(depth as f32 * 24. - 16.))
-                                        .top(px(size * 0.125 + 10.))
-                                        .size(px(6.))
-                                        .bg(colors.foreground.opacity(0.65)),
+                                        .top(px(pad_top))
+                                        .left(px(text_left - 18.))
+                                        .w(px(12.))
+                                        .flex()
+                                        .justify_end()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::NORMAL)
+                                        .text_color(colors.muted_foreground.opacity(0.55))
+                                        .child("#"),
+                                )
+                            })
+                            .when(depth > 0, |view| {
+                                let dot = 5.5;
+                                view.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(text_left - 8. - dot))
+                                        .top(px(first_line_center - dot / 2.))
+                                        .size(px(dot))
+                                        .rounded_full()
+                                        .bg(colors.muted_foreground),
                                 )
                             })
                             .child(inline_bold(&text))
                     }),
-            )
+            );
+        frame
+            .w_full()
+            .flex()
+            .justify_center()
+            .child(column)
             .into_any_element()
     }
 
