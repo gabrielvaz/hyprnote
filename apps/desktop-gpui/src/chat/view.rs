@@ -961,9 +961,11 @@ impl ChatView {
                             .text_sm()
                             .line_height(px(20.))
                             .when(user, |view| {
+                                // Unlocked fork: the user's messages are rounded bubbles.
                                 view.bg(rgb(0xdbeafe))
-                                    .px_3()
-                                    .py_1()
+                                    .rounded(px(16.))
+                                    .px(px(14.))
+                                    .py(px(8.))
                                     .text_color(rgb(0x262626))
                             })
                             .when(!user, |view| view.w_full().text_color(colors.foreground))
@@ -1494,7 +1496,8 @@ impl ChatView {
                                 .id("chat-go-to-recent")
                                 .a11y_button("Go to recent")
                                 .h(px(32.))
-                                .px_3()
+                                .rounded_full()
+                                .px(px(14.))
                                 .flex()
                                 .items_center()
                                 .gap_1()

@@ -66,6 +66,28 @@ pub enum ProductRoute {
     Calendar,
 }
 
+impl ProductRoute {
+    /// Unlocked fork: settings pages open over the workspace, which stays alive underneath
+    /// (the note, its recording and live transcript keep running), so they open during a
+    /// meeting or with a note still saving. Onboarding, import, export and share work on the
+    /// notes themselves and keep the workspace's close checks.
+    pub fn overlays_workspace(&self) -> bool {
+        matches!(
+            self,
+            Self::Permissions
+                | Self::Settings
+                | Self::Transcription
+                | Self::Intelligence
+                | Self::Account
+                | Self::Billing
+                | Self::CloudSync
+                | Self::Models
+                | Self::Integrations
+                | Self::Calendar
+        )
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum ProductEvent {
     NavigateWorkspace,
@@ -85,4 +107,21 @@ pub enum WorkspaceEvent {
     },
     Meeting(MeetingIntent),
     Product(ProductRoute),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_pages_overlay_the_workspace_but_note_flows_do_not() {
+        assert!(ProductRoute::Settings.overlays_workspace());
+        assert!(ProductRoute::Transcription.overlays_workspace());
+        assert!(ProductRoute::Calendar.overlays_workspace());
+        assert!(!ProductRoute::Onboarding.overlays_workspace());
+        assert!(!ProductRoute::Import.overlays_workspace());
+        let session = SessionId("note".into());
+        assert!(!ProductRoute::Export(session.clone()).overlays_workspace());
+        assert!(!ProductRoute::Share(session).overlays_workspace());
+    }
 }

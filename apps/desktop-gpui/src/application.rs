@@ -1665,17 +1665,22 @@ impl ApplicationView {
         {
             return;
         }
-        if self
-            .editor
-            .as_ref()
-            .is_some_and(|editor| editor.read(cx).is_dirty())
+        // Unlocked fork: a settings page leaves the workspace running underneath, so a meeting
+        // being recorded or a note still saving doesn't block it.
+        let overlay = route.overlays_workspace();
+        if !overlay
+            && self
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.read(cx).is_dirty())
         {
             self.status("Save the note before opening this service.", cx);
             return;
         }
-        if !self
-            .workspace
-            .update(cx, |workspace, cx| workspace.can_close(cx))
+        if !overlay
+            && !self
+                .workspace
+                .update(cx, |workspace, cx| workspace.can_close(cx))
         {
             return;
         }
