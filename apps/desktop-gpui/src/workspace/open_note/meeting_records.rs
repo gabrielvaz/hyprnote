@@ -485,6 +485,7 @@ fn download_name(title: &str, captured_at: &str, path: &Path) -> String {
 }
 
 /// Shipping's section: `mx-auto mt-4 mb-6 w-full max-w-3xl rounded-xl border px-3 py-2.5`.
+#[allow(clippy::disallowed_methods)]
 fn section(colors: Theme, title: &'static str) -> gpui::Div {
     div()
         .mx_auto()
@@ -492,6 +493,8 @@ fn section(colors: Theme, title: &'static str) -> gpui::Div {
         .mb_6()
         .w_full()
         .max_w(px(768.))
+        // Unlocked fork: the Meeting chat and Shared screens boxes have rounded corners.
+        .rounded(px(12.))
         .border_1()
         .border_color(colors.border.opacity(0.7))
         .bg(colors.muted.opacity(0.3))
