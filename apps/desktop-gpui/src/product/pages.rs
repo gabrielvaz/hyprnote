@@ -1740,6 +1740,41 @@ impl PreferencesView {
         .into_any_element()
     }
 
+    /// Unlocked fork: which language dictation listens for.
+    fn dictation_language_row(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let colors = theme(window);
+        let stored = match self.text("dictation_language").as_str() {
+            "auto" => "auto".to_owned(),
+            _ => "main".to_owned(),
+        };
+        let options = vec![
+            SelectOption::new("main", "Main language"),
+            SelectOption::new("auto", "Automatic"),
+        ];
+        setting_row(
+            "Dictation language",
+            Some(
+                "Main language never switches mid-sentence. Automatic detects each dictation's language from all your spoken languages."
+                    .into(),
+            ),
+            true,
+            self.dropdown_select(
+                "dictation_language",
+                options,
+                &stored,
+                "Main language",
+                self.writable("dictation_language"),
+                false,
+                controls::CONTROL_WIDTH,
+                |this, value, cx| this.set("dictation_language", json!(value), cx),
+                window,
+                cx,
+            ),
+            &colors,
+        )
+        .into_any_element()
+    }
+
     /// `PrimaryRecordingDeviceSelector`: Pro accounts can prefer this computer.
     fn primary_recording_device(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme(window);
@@ -1918,6 +1953,7 @@ impl PreferencesView {
             controls::settings_card(
                 [
                     self.microphone_row(window, cx),
+                    self.dictation_language_row(window, cx),
                     self.gated_switch_row(
                         "dictation_live_preview",
                         "Live transcript preview",

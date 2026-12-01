@@ -108,8 +108,32 @@ impl Request {
         keywords
     }
 
+    /// Unlocked fork: the languages dictation transcribes in. "Main language" (the default)
+    /// sends only the main language, so a provider never switches language mid-sentence;
+    /// "Automatic" sends every spoken language and lets the provider detect it.
     pub fn languages(&self) -> Vec<anlg_language::Language> {
-        self.preferences.languages().unwrap_or_default()
+        let all = self.preferences.languages().unwrap_or_default();
+        dictation_languages(&self.preferences.text("dictation_language"), all)
+    }
+
+    /// Whether the provider picks among several languages. The words then come from one
+    /// transcription of the whole recording, which detects one language for all of it,
+    /// instead of the live preview, which can switch language word by word.
+    pub fn detects_language(&self) -> bool {
+        self.languages().len() > 1
+    }
+}
+
+/// Unlocked fork: `dictation_language` is "auto" (every spoken language) or anything else for
+/// the main language only (the first of `all`, which starts with the main language).
+pub fn dictation_languages(
+    setting: &str,
+    all: Vec<anlg_language::Language>,
+) -> Vec<anlg_language::Language> {
+    if setting.trim() == "auto" {
+        all
+    } else {
+        all.into_iter().take(1).collect()
     }
 }
 
@@ -313,11 +337,16 @@ pub async fn transcribe(
         }
     };
     // Unlocked fork: engines that ignore keywords spell dictionary terms by ear.
-    Ok(crate::meeting::dictionary::correct_text(
-        &text(&output.response),
+    Ok(correct(request, &text(&output.response)))
+}
+
+/// Unlocked fork: the dictionary's spellings applied to dictated text.
+pub fn correct(request: &Request, text: &str) -> String {
+    crate::meeting::dictionary::correct_text(
+        text,
         &anlg_transcript::dictionary::Dictionary::new(request.keywords()),
         &crate::meeting::dictionary::SpellGuard::new(&request.languages()),
-    ))
+    )
 }
 
 /// The recording's words in spoken order as one line.
@@ -361,6 +390,20 @@ mod tests {
             supported,
             unavailable_here: false,
         }
+    }
+
+    #[test]
+    fn dictation_uses_only_the_main_language_unless_automatic() {
+        let all: Vec<anlg_language::Language> =
+            vec!["pt-BR".parse().unwrap(), "en".parse().unwrap()];
+        assert_eq!(dictation_languages("main", all.clone()).len(), 1);
+        assert_eq!(dictation_languages("", all.clone()).len(), 1);
+        assert_eq!(
+            dictation_languages("main", all.clone())[0].iso639(),
+            all[0].iso639()
+        );
+        assert_eq!(dictation_languages("auto", all.clone()).len(), 2);
+        assert!(dictation_languages("auto", Vec::new()).is_empty());
     }
 
     #[test]

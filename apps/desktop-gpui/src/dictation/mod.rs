@@ -838,7 +838,14 @@ impl Dictation {
                 if cancellation.is_cancelled() {
                     return Ok(None);
                 }
-                let (text, source, transcript_ms) = match recorded.transcript {
+                // Unlocked fork: with language detection the live words can switch language
+                // mid-sentence, so the whole recording is transcribed once instead; live words
+                // also get the dictionary's spellings.
+                let live = recorded
+                    .transcript
+                    .filter(|_| !request.detects_language())
+                    .map(|text| transcribe::correct(&request, &text));
+                let (text, source, transcript_ms) = match live {
                     Some(text) => (text, "live", stop_started.elapsed().as_millis() as u64),
                     None => {
                         let providers =

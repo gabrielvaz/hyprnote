@@ -309,6 +309,14 @@
     ],
     "default": true
   },
+  "dictation_language": {
+    "type": "string",
+    "path": [
+      "dictation",
+      "language"
+    ],
+    "default": "main"
+  },
   "microphone_device": {
     "type": "string",
     "path": [
