@@ -1,5 +1,6 @@
 use gpui::{
-    App, FontStyle, FontWeight, Global, SharedString, TextSystem, Window, WindowAppearance, font,
+    App, BoxShadow, FontStyle, FontWeight, Global, Pixels, SharedString, TextSystem, Window,
+    WindowAppearance, font, point, px,
 };
 
 include!(concat!(env!("OUT_DIR"), "/tokens.rs"));
@@ -17,6 +18,76 @@ pub fn accent_on(background: gpui::Hsla) -> gpui::Hsla {
         gpui::rgb(ACCENT_ON_DARK).into()
     } else {
         gpui::rgb(ACCENT_PRIMARY).into()
+    }
+}
+
+// Unlocked fork: shape and elevation tokens. Upstream draws every corner square; the fork
+// rounds corners and lifts floating surfaces with soft shadows (Granola/Notion-like).
+//
+// Radii, by role:
+// - `RADIUS_SM` (6px): small controls such as checkboxes, tags, kbd keys, small icon buttons.
+// - `RADIUS_MD` (8px): buttons, inputs, search fields, non-pill chips, row hover highlights.
+// - `RADIUS_LG` (12px): cards, popovers, menus, panels, toasts, boxes.
+// - `RADIUS_XL` (16px): dialogs, modals and large floating panels.
+// Things that already are pills stay `rounded_full`. A nested element uses its container's
+// radius minus the padding between them (`inner_radius`), or the container clips it with
+// `overflow_hidden`, so no square field sits in a rounded box.
+//
+// Shadows, by role, each a wide faint ambient layer plus a tight contact layer, stronger in
+// dark mode so they still read, never a hard dark edge:
+// - `shadow_popover`: popovers, menus, dropdowns, pickers, tooltips.
+// - `shadow_dialog`: modals and dialogs.
+// - `shadow_card`: raised cards, toasts and floating widgets.
+
+/// Small controls: checkboxes, tags, kbd keys, small icon buttons.
+pub const RADIUS_SM: Pixels = px(6.);
+/// Buttons, inputs, search fields, non-pill chips, list and menu row highlights.
+pub const RADIUS_MD: Pixels = px(8.);
+/// Cards, popovers, menus, panels, toasts, boxes.
+pub const RADIUS_LG: Pixels = px(12.);
+/// Dialogs, modals and large floating panels.
+pub const RADIUS_XL: Pixels = px(16.);
+
+/// The radius of an element inset by `padding` inside a container rounded by `outer`, so
+/// both curves stay concentric. Never below `RADIUS_SM / 2`.
+pub fn inner_radius(outer: Pixels, padding: Pixels) -> Pixels {
+    (outer - padding).max(px(3.))
+}
+
+fn layer(alpha: f32, y: f32, blur: f32, spread: f32) -> BoxShadow {
+    BoxShadow {
+        color: gpui::black().opacity(alpha),
+        offset: point(px(0.), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(spread),
+        inset: false,
+    }
+}
+
+/// Popovers, menus, dropdowns, pickers and tooltips (`is_dark` for `dark`).
+pub fn shadow_popover(dark: bool) -> Vec<BoxShadow> {
+    if dark {
+        vec![layer(0.36, 8., 24., -4.), layer(0.32, 1., 3., 0.)]
+    } else {
+        vec![layer(0.1, 8., 24., -4.), layer(0.06, 1., 3., 0.)]
+    }
+}
+
+/// Modals and dialogs (`is_dark` for `dark`).
+pub fn shadow_dialog(dark: bool) -> Vec<BoxShadow> {
+    if dark {
+        vec![layer(0.48, 24., 64., -8.), layer(0.36, 2., 6., 0.)]
+    } else {
+        vec![layer(0.16, 24., 64., -8.), layer(0.08, 2., 6., 0.)]
+    }
+}
+
+/// Raised cards, toasts and floating widgets (`is_dark` for `dark`).
+pub fn shadow_card(dark: bool) -> Vec<BoxShadow> {
+    if dark {
+        vec![layer(0.32, 8., 16., -4.), layer(0.3, 1., 3., 0.)]
+    } else {
+        vec![layer(0.08, 8., 16., -4.), layer(0.06, 1., 2., 0.)]
     }
 }
 
@@ -168,5 +239,30 @@ pub fn theme(window: &Window) -> Theme {
         Theme::dark()
     } else {
         Theme::light()
+    }
+}
+
+#[cfg(test)]
+mod shape_tests {
+    use super::*;
+
+    #[test]
+    fn radii_keep_their_order() {
+        assert!(RADIUS_SM < RADIUS_MD);
+        assert!(RADIUS_MD < RADIUS_LG);
+        assert!(RADIUS_LG < RADIUS_XL);
+        assert_eq!(inner_radius(RADIUS_LG, px(4.)), RADIUS_MD);
+        assert_eq!(inner_radius(RADIUS_MD, px(8.)), px(3.));
+    }
+
+    #[test]
+    fn shadows_are_soft_and_layered() {
+        for dark in [false, true] {
+            for layers in [shadow_popover(dark), shadow_card(dark), shadow_dialog(dark)] {
+                assert_eq!(layers.len(), 2);
+                assert!(layers[0].blur_radius > layers[1].blur_radius);
+                assert!(layers.iter().all(|layer| layer.color.a < 0.5));
+            }
+        }
     }
 }

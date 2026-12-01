@@ -405,7 +405,7 @@ impl Render for NotionTip {
             .border_color(colors.border.opacity(0.7))
             .bg(colors.popover)
             .text_color(colors.popover_foreground)
-            .shadow(vec![crate::ui::popover::shadow(is_dark(colors))])
+            .shadow(crate::ui::popover::shadow(is_dark(colors)))
             .child(self.0.clone())
     }
 }

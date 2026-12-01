@@ -549,8 +549,6 @@ fn floating_panel(chat: &Entity<ChatView>, cx: &App) -> Stateful<Div> {
 /// the pill's height to the panel's, anchored at the bottom and rising from the pill's
 /// baseline; the panel inside keeps its full height and is revealed by the card, and a
 /// cover in the card's colour fades its content.
-// The cover must follow the fork's rounded card, or its corners show past the card's.
-#[allow(clippy::disallowed_methods)]
 fn animated_panel(
     panel: Stateful<Div>,
     frame: Frame,

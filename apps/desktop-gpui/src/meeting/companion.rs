@@ -9,8 +9,6 @@
 //! opens and closes. The pill drags freely across every screen, stays inside the visible area
 //! of the screen it is on, snaps to a side edge when released close to one, and the host
 //! remembers where it was left.
-// The companion is the fork's own design: a capsule pill and 16px-radius cards.
-#![allow(clippy::disallowed_methods)]
 
 use std::{
     collections::{HashMap, HashSet},

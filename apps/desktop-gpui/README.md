@@ -307,14 +307,16 @@ must retain the dirty draft and expose reload/merge recovery.
 
 ## Visual direction
 
-The native app is intentionally sharper than shipping, like the web app: every corner is
-square (buttons, inputs, menus, dialogs, chips, toggles, avatars, dots and painted shapes),
-and motion is near-instant. Functional transitions, such as a toast entering or leaving,
-the chat panel's reveal and the quit overlay's fade, take 70 ms with linear easing;
-decorative reveals are gone. Continuous indicators (spinners, audio meters, the recording
-pulse and progress) keep their timing. `clippy.toml` disallows GPUI's rounding helpers and
-painted corner radii. The shipping desktop app keeps its rounded look, so parity
-comparisons judge layout, copy and behavior, not radii or easing.
+Unlocked fork: the native app rounds corners and lifts floating surfaces with soft shadows,
+Granola/Notion-like. The shape and elevation tokens live in `src/ui/theme.rs`: `RADIUS_SM`
+(6px, small controls), `RADIUS_MD` (8px, buttons, inputs, row highlights), `RADIUS_LG` (12px,
+cards, popovers, menus, toasts), `RADIUS_XL` (16px, dialogs), and `shadow_popover`,
+`shadow_card` and `shadow_dialog`, each a faint ambient layer plus a tight contact layer.
+Pills stay fully rounded. Motion is near-instant. Functional transitions, such as a toast
+entering or leaving, the chat panel's reveal and the quit overlay's fade, take 70 ms with
+linear easing; decorative reveals are gone. Continuous indicators (spinners, audio meters,
+the recording pulse and progress) keep their timing. Parity comparisons with the shipping
+app judge layout, copy and behavior, not radii or easing.
 
 ## Visual parity
 

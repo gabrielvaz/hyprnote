@@ -1199,7 +1199,6 @@ impl LibraryView {
     }
 
     // Unlocked fork: the "Now" chip is a rounded pill, like the fork's other pills.
-    #[allow(clippy::disallowed_methods)]
     fn now_chip(
         &self,
         row: usize,

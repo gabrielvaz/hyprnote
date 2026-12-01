@@ -137,7 +137,6 @@ impl EditorPane {
     }
 
     /// The fork's popovers round their rows like the other menus (`popover::ROW_RADIUS`).
-    #[allow(clippy::disallowed_methods)]
     pub(super) fn context_menu_view(
         &self,
         window: &Window,

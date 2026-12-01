@@ -1,33 +1,31 @@
 //! Unlocked fork: the shared look of floating menus and popovers (recent chats, the note's
-//! "⋯" menu, Meeting info, the summary template picker): 12px corners that clip their
-//! contents, one subtle 1px border and one soft shadow, in light and dark.
+//! "⋯" menu, Meeting info, the summary template picker, the folder picker): `RADIUS_LG`
+//! corners that clip their contents, one subtle 1px border and the soft popover shadow, in
+//! light and dark. See the shape tokens in `crate::ui::theme`.
 
-use gpui::{BoxShadow, Styled, point, px};
+use gpui::{BoxShadow, Pixels, Styled, px};
 
-use super::theme::Theme;
+use super::theme::{RADIUS_LG, RADIUS_MD, Theme, shadow_popover};
 
 /// The corner radius of a menu row's hover and highlight background.
 pub const ROW_RADIUS: f32 = 8.;
+/// `ROW_RADIUS` as pixels (`RADIUS_MD`).
+pub const ROW: Pixels = RADIUS_MD;
+/// The horizontal inset between a popover's edge and its rows' highlight.
+pub const ROW_INSET: Pixels = px(4.);
 
-/// The popover's single soft shadow, stronger in dark mode (`crate::ui::theme::is_dark`) so
-/// it still reads.
-pub fn shadow(dark: bool) -> BoxShadow {
-    BoxShadow {
-        color: gpui::black().opacity(if dark { 0.32 } else { 0.08 }),
-        offset: point(px(0.), px(4.)),
-        blur_radius: px(16.),
-        spread_radius: px(0.),
-        inset: false,
-    }
+/// The popover's soft layered shadow, stronger in dark mode (`crate::ui::theme::is_dark`).
+pub fn shadow(dark: bool) -> Vec<BoxShadow> {
+    shadow_popover(dark)
 }
 
 /// Styles `element` as a popover surface. Callers add their own padding and size.
 pub fn surface<E: Styled>(element: E, colors: &Theme, dark: bool) -> E {
     element
-        .rounded(px(12.))
+        .rounded(RADIUS_LG)
         .overflow_hidden()
         .border_1()
         .border_color(colors.border.opacity(0.7))
         .bg(colors.app_floating_panel)
-        .shadow(vec![shadow(dark)])
+        .shadow(shadow(dark))
 }

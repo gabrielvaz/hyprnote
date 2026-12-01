@@ -507,7 +507,6 @@ fn download_name(title: &str, captured_at: &str, path: &Path) -> String {
 }
 
 /// Shipping's section: `mx-auto mt-4 mb-6 w-full max-w-3xl rounded-xl border px-3 py-2.5`.
-#[allow(clippy::disallowed_methods)]
 fn section(colors: Theme, title: &'static str) -> gpui::Div {
     div()
         .mx_auto()
@@ -1080,7 +1079,6 @@ impl MeetingRecords {
     }
 
     /// Unlocked fork: Copy, Save and Delete in the thumbnail's top-right corner on hover.
-    #[allow(clippy::disallowed_methods)]
     fn hover_actions(
         &self,
         index: usize,
