@@ -23,6 +23,7 @@ pub mod settings;
 pub mod sharing;
 mod surface_view;
 pub mod ticket;
+pub(crate) mod transcription_models;
 pub mod trial;
 
 use std::sync::Arc;
@@ -67,6 +68,8 @@ pub struct ProductPane {
     search: Entity<TextInput>,
     preferences: Option<Entity<PreferencesView>>,
     providers: Option<Entity<providers::ProviderView>>,
+    /// Unlocked fork: "Open Local models" from Transcription's "Add model".
+    _providers_subscription: Option<Subscription>,
     service: Option<Entity<SurfaceView>>,
     active: navigation::Page,
     account_ui: account_view::AccountUi,
@@ -134,6 +137,11 @@ impl ProductPane {
             .try_global::<crate::meeting::config::ProviderServices>()
             .cloned()
             .map(|services| cx.new(|cx| providers::ProviderView::new(services, cx)));
+        let providers_subscription = providers.as_ref().map(|view| {
+            cx.subscribe(view, |this, _, _: &providers::OpenLocalModels, cx| {
+                this.show_surface(Some(Surface::Models), cx)
+            })
+        });
         let mut this = Self {
             context,
             route: route.clone(),
@@ -143,6 +151,7 @@ impl ProductPane {
             search,
             preferences: None,
             providers,
+            _providers_subscription: providers_subscription,
             service: None,
             active: navigation::page("app"),
             account_ui: Default::default(),

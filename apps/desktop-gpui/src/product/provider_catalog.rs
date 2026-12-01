@@ -1012,3 +1012,502 @@ pub const ANARLOG_LLM_MODELS: &[(&str, &str)] = &[
 pub fn stt_description(provider: &str) -> Option<&'static str> {
     (provider == "custom").then_some("Deepgram-compatible")
 }
+
+/// Unlocked fork: how quickly a transcription model returns text relative to its accuracy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Speed {
+    Fast,
+    Balanced,
+    Accurate,
+}
+
+impl Speed {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fast => "Fast",
+            Self::Balanced => "Balanced",
+            Self::Accurate => "Accurate",
+        }
+    }
+}
+
+/// Unlocked fork: what using a transcription provider costs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pricing {
+    /// Runs on this Mac with no account.
+    Free,
+    /// Billed by the provider to the API key entered here.
+    ApiKey,
+    /// Included with an Anarlog Pro plan.
+    AnarlogPro,
+}
+
+impl Pricing {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Free => "Free",
+            Self::ApiKey => "Paid (API key)",
+            Self::AnarlogPro => "Anarlog Pro",
+        }
+    }
+}
+
+/// Unlocked fork: the facts behind a transcription provider's badges in "Add model". Every
+/// field is optional where the answer is not certain: a missing badge is better than a wrong
+/// one. `custom_vocabulary` mirrors whether the provider's adapter in
+/// `crates/owhisper-client/src/adapter` sends `params.keywords` (the Dictionary), or for the
+/// in-process engines whether they take any hint at all.
+#[derive(Clone, Copy, Debug)]
+pub struct SttMeta {
+    pub provider: &'static str,
+    /// Runs on this Mac.
+    pub local: bool,
+    pub open_source: Option<bool>,
+    pub pricing: Option<Pricing>,
+    pub speed: Option<Speed>,
+    pub languages_note: Option<&'static str>,
+    pub custom_vocabulary: Option<bool>,
+    pub runs_where: Option<&'static str>,
+}
+
+const fn cloud(provider: &'static str) -> SttMeta {
+    SttMeta {
+        provider,
+        local: false,
+        open_source: None,
+        pricing: Some(Pricing::ApiKey),
+        speed: None,
+        languages_note: None,
+        custom_vocabulary: None,
+        runs_where: Some("Provider cloud"),
+    }
+}
+
+const fn on_device(provider: &'static str) -> SttMeta {
+    SttMeta {
+        provider,
+        local: true,
+        open_source: None,
+        pricing: Some(Pricing::Free),
+        speed: None,
+        languages_note: None,
+        custom_vocabulary: None,
+        runs_where: Some("On this Mac"),
+    }
+}
+
+/// One row per [`STT`] provider.
+pub const STT_META: &[SttMeta] = &[
+    SttMeta {
+        pricing: Some(Pricing::AnarlogPro),
+        custom_vocabulary: Some(true),
+        runs_where: Some("Anarlog cloud"),
+        ..cloud("anarlog")
+    },
+    SttMeta {
+        // NVIDIA Parakeet, whose weights are openly licensed.
+        open_source: Some(true),
+        custom_vocabulary: Some(false),
+        ..on_device("soniqo")
+    },
+    SttMeta {
+        open_source: Some(false),
+        speed: Some(Speed::Fast),
+        languages_note: Some("Languages installed in macOS"),
+        custom_vocabulary: Some(false),
+        ..on_device("apple_speech")
+    },
+    SttMeta {
+        // whisper.cpp with a Whisper .bin you supply.
+        open_source: Some(true),
+        languages_note: Some("Depends on the .bin model"),
+        custom_vocabulary: Some(true),
+        ..on_device("local_file")
+    },
+    SttMeta {
+        open_source: Some(false),
+        custom_vocabulary: Some(true),
+        ..cloud("deepgram")
+    },
+    SttMeta {
+        open_source: Some(false),
+        custom_vocabulary: Some(true),
+        ..cloud("assemblyai")
+    },
+    SttMeta {
+        open_source: Some(false),
+        custom_vocabulary: Some(true),
+        ..cloud("openai")
+    },
+    // Only `openai/gpt-transcribe` forwards keywords; see `stt_model_meta`.
+    cloud("openrouter"),
+    SttMeta {
+        custom_vocabulary: Some(false),
+        ..cloud("dashscope")
+    },
+    SttMeta {
+        custom_vocabulary: Some(false),
+        ..cloud("zai")
+    },
+    SttMeta {
+        custom_vocabulary: Some(false),
+        ..cloud("siliconflow")
+    },
+    // Keywords reach the live adapter only; see `stt_model_meta`.
+    SttMeta {
+        open_source: Some(false),
+        ..cloud("google_generative_ai")
+    },
+    SttMeta {
+        open_source: Some(false),
+        custom_vocabulary: Some(true),
+        ..cloud("google_cloud")
+    },
+    SttMeta {
+        open_source: Some(false),
+        custom_vocabulary: Some(false),
+        runs_where: Some("Your AWS gateway"),
+        ..cloud("aws_transcribe")
+    },
+    SttMeta {
+        open_source: Some(false),
+        custom_vocabulary: Some(false),
+        runs_where: Some("Your Azure region"),
+        ..cloud("azure_speech")
+    },
+    SttMeta {
+        open_source: Some(false),
+        custom_vocabulary: Some(false),
+        ..cloud("elevenlabs")
+    },
+    SttMeta {
+        open_source: Some(false),
+        custom_vocabulary: Some(true),
+        ..cloud("soniox")
+    },
+    SttMeta {
+        custom_vocabulary: Some(true),
+        ..cloud("meta")
+    },
+    SttMeta {
+        open_source: Some(false),
+        custom_vocabulary: Some(true),
+        // The catalog's default endpoint is `eu1`.
+        runs_where: Some("EU (default endpoint)"),
+        ..cloud("speechmatics")
+    },
+    SttMeta {
+        speed: Some(Speed::Fast),
+        custom_vocabulary: Some(false),
+        ..cloud("groq")
+    },
+    SttMeta {
+        custom_vocabulary: Some(false),
+        ..cloud("mistral")
+    },
+    SttMeta {
+        open_source: Some(false),
+        custom_vocabulary: Some(true),
+        ..cloud("revai")
+    },
+    SttMeta {
+        open_source: Some(false),
+        custom_vocabulary: Some(true),
+        ..cloud("gladia")
+    },
+    SttMeta {
+        custom_vocabulary: Some(false),
+        ..cloud("cartesia")
+    },
+    SttMeta {
+        runs_where: Some("Your Cloudflare account"),
+        ..cloud("cloudflare_workers_ai")
+    },
+    SttMeta {
+        custom_vocabulary: Some(false),
+        ..cloud("together")
+    },
+    SttMeta {
+        custom_vocabulary: Some(true),
+        ..cloud("xai")
+    },
+    // Keywords reach the live adapter only.
+    cloud("smallestai"),
+    SttMeta {
+        custom_vocabulary: Some(true),
+        ..cloud("wisprflow")
+    },
+    SttMeta {
+        custom_vocabulary: Some(false),
+        ..cloud("inworld")
+    },
+    SttMeta {
+        custom_vocabulary: Some(true),
+        ..cloud("gradium")
+    },
+    SttMeta {
+        custom_vocabulary: Some(false),
+        ..cloud("modulate")
+    },
+    SttMeta {
+        custom_vocabulary: Some(false),
+        ..cloud("alebex")
+    },
+    SttMeta {
+        pricing: None,
+        custom_vocabulary: Some(true),
+        runs_where: Some("Self-hosted"),
+        ..cloud("nvidia")
+    },
+    SttMeta {
+        custom_vocabulary: Some(false),
+        runs_where: Some("Your AWS account"),
+        ..cloud("amazon_bedrock")
+    },
+    SttMeta {
+        custom_vocabulary: Some(true),
+        ..cloud("nari")
+    },
+    SttMeta {
+        custom_vocabulary: Some(false),
+        ..cloud("pyannote")
+    },
+    SttMeta {
+        custom_vocabulary: Some(false),
+        ..cloud("cohere")
+    },
+    SttMeta {
+        custom_vocabulary: Some(true),
+        ..cloud("aquavoice")
+    },
+    SttMeta {
+        pricing: None,
+        runs_where: Some("Your server"),
+        ..cloud("custom")
+    },
+];
+
+pub fn stt_meta(provider: &str) -> Option<&'static SttMeta> {
+    STT_META.iter().find(|meta| meta.provider == provider)
+}
+
+/// Unlocked fork: a provider's [`SttMeta`] refined for one of its models: open weights,
+/// speed and keyword support that differ per model, and Portuguese support as the adapters
+/// in `owhisper-client` report it.
+#[derive(Clone, Copy, Debug)]
+pub struct SttModelMeta {
+    pub meta: SttMeta,
+    pub portuguese: Option<bool>,
+}
+
+pub fn stt_model_meta(provider: &str, model: &str) -> Option<SttModelMeta> {
+    let mut meta = *stt_meta(provider)?;
+    let lower = model.to_ascii_lowercase();
+    // Openly licensed model families, whoever hosts them.
+    if ["whisper", "parakeet", "sensevoice", "nemotron"]
+        .iter()
+        .any(|family| lower.contains(family))
+        || matches!(
+            model,
+            "mistralai/voxtral-mini-3b-2507" | "mistralai/voxtral-small-24b-2507-stt"
+        )
+    {
+        meta.open_source = Some(true);
+    }
+    if let Some(speed) = model_speed(model) {
+        meta.speed = Some(speed);
+    }
+    match (provider, model) {
+        ("openrouter", "openai/gpt-transcribe") => meta.custom_vocabulary = Some(true),
+        ("google_generative_ai", model) if model.contains("-live") => {
+            meta.custom_vocabulary = Some(true)
+        }
+        ("soniqo", "soniqo-parakeet-streaming") => meta.languages_note = Some("English only"),
+        ("soniqo", "soniqo-parakeet-batch") => meta.languages_note = Some("25 European languages"),
+        _ => {}
+    }
+    Some(SttModelMeta {
+        meta,
+        portuguese: stt_portuguese(provider, model),
+    })
+}
+
+fn model_speed(model: &str) -> Option<Speed> {
+    Some(match model {
+        "soniqo-parakeet-batch" => Speed::Balanced,
+        "whisper-large-v3" | "openai/whisper-large-v3" => Speed::Accurate,
+        "whisper-large-v3-turbo" | "faster-whisper-large-v3-turbo" => Speed::Fast,
+        "nova-3" | "nova-3-general" | "nova-3-medical" | "deepgram/nova-3" => Speed::Fast,
+        "universal-3-5-pro" | "gpt-transcribe" | "scribe_v2" | "enhanced" => Speed::Accurate,
+        "standard" => Speed::Fast,
+        model
+            if ["realtime", "streaming", "-live", "stt-rt-", "flux-"]
+                .iter()
+                .any(|marker| model.contains(marker)) =>
+        {
+            Speed::Fast
+        }
+        _ => return None,
+    })
+}
+
+/// Whether `model` transcribes Portuguese live or after recording. On-device engines answer
+/// from their model cards; the rest from their adapter's language tables. `None` is unknown.
+pub fn stt_portuguese(provider: &str, model: &str) -> Option<bool> {
+    match (provider, model) {
+        // Soniqo's Parakeet streaming model is English-only; its batch model (Parakeet TDT
+        // v3) covers 25 European languages, Portuguese among them.
+        ("soniqo", "soniqo-parakeet-streaming") => return Some(false),
+        ("soniqo", "soniqo-parakeet-batch") => return Some(true),
+        ("soniqo" | "apple_speech" | "local_file" | "custom" | "cloudflare_workers_ai", _) => {
+            return None;
+        }
+        _ => {}
+    }
+    let adapter: owhisper_client::AdapterKind = provider.parse().ok()?;
+    let languages = ["pt".parse::<anlg_language::Language>().ok()?];
+    let model = (!model.is_empty()).then_some(model);
+    let supported = adapter.is_supported_languages_live(&languages, model)
+        || adapter.is_supported_languages_batch(&languages, model);
+    // A table without Portuguese may just be incomplete, so only a yes is reported.
+    supported.then_some(true)
+}
+
+/// The badges "Your models" and "Add model" show for `model`, most important first.
+pub fn stt_badges(provider: &str, model: &str) -> Vec<&'static str> {
+    let Some(SttModelMeta { meta, portuguese }) = stt_model_meta(provider, model) else {
+        return Vec::new();
+    };
+    let mut badges = vec![if meta.local { "Local" } else { "Cloud" }];
+    badges.extend(meta.pricing.map(Pricing::label));
+    badges.extend(
+        meta.open_source
+            .map(|open| if open { "Open source" } else { "Proprietary" }),
+    );
+    badges.extend(meta.speed.map(Speed::label));
+    if portuguese == Some(true) {
+        badges.push("Portuguese");
+    }
+    badges.extend(meta.languages_note);
+    badges.extend(meta.custom_vocabulary.map(|vocabulary| {
+        if vocabulary {
+            "Custom vocabulary"
+        } else {
+            "No custom vocabulary"
+        }
+    }));
+    badges.extend(meta.runs_where);
+    badges.dedup();
+    badges
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_transcription_provider_and_model_has_badge_metadata() {
+        for info in STT {
+            let meta =
+                stt_meta(info.id).unwrap_or_else(|| panic!("{} has no row in STT_META", info.id));
+            assert_eq!(
+                meta.local,
+                info.built_in && info.id != "anarlog",
+                "{}",
+                info.id
+            );
+            for model in stt_models(info.id)
+                .iter()
+                .copied()
+                .chain(default_stt_model(info.id))
+            {
+                assert!(
+                    stt_model_meta(info.id, model).is_some(),
+                    "{}/{model} has no metadata",
+                    info.id
+                );
+                assert!(!stt_badges(info.id, model).is_empty());
+            }
+        }
+        for meta in STT_META {
+            assert_eq!(
+                STT_META
+                    .iter()
+                    .filter(|other| other.provider == meta.provider)
+                    .count(),
+                1,
+                "{} is listed twice",
+                meta.provider
+            );
+            assert!(
+                STT.iter().any(|info| info.id == meta.provider),
+                "{} is not in the catalog",
+                meta.provider
+            );
+        }
+    }
+
+    #[test]
+    fn custom_vocabulary_follows_the_adapters_that_send_keywords() {
+        for provider in [
+            "deepgram",
+            "soniox",
+            "assemblyai",
+            "gladia",
+            "speechmatics",
+            "openai",
+            "local_file",
+        ] {
+            assert_eq!(
+                stt_meta(provider).unwrap().custom_vocabulary,
+                Some(true),
+                "{provider}"
+            );
+        }
+        for provider in ["soniqo", "apple_speech"] {
+            assert_eq!(
+                stt_meta(provider).unwrap().custom_vocabulary,
+                Some(false),
+                "{provider}"
+            );
+            assert!(stt_badges(provider, "").contains(&"No custom vocabulary"));
+        }
+        assert_eq!(
+            stt_model_meta("openrouter", "openai/gpt-transcribe")
+                .unwrap()
+                .meta
+                .custom_vocabulary,
+            Some(true)
+        );
+        assert_eq!(
+            stt_model_meta("openrouter", "google/chirp-3")
+                .unwrap()
+                .meta
+                .custom_vocabulary,
+            None
+        );
+    }
+
+    #[test]
+    fn badges_tell_local_free_models_from_paid_cloud_ones() {
+        let soniqo = stt_badges("soniqo", "soniqo-parakeet-batch");
+        for badge in ["Local", "Free", "Open source", "Portuguese", "On this Mac"] {
+            assert!(soniqo.contains(&badge), "{soniqo:?}");
+        }
+        assert!(stt_badges("soniqo", "soniqo-parakeet-streaming").contains(&"English only"));
+        assert!(!stt_badges("soniqo", "soniqo-parakeet-streaming").contains(&"Portuguese"));
+        let deepgram = stt_badges("deepgram", "nova-3-general");
+        for badge in [
+            "Cloud",
+            "Paid (API key)",
+            "Proprietary",
+            "Fast",
+            "Custom vocabulary",
+        ] {
+            assert!(deepgram.contains(&badge), "{deepgram:?}");
+        }
+        assert!(stt_badges("anarlog", "cloud").contains(&"Anarlog Pro"));
+        assert!(stt_badges("groq", "whisper-large-v3").contains(&"Open source"));
+        assert!(stt_badges("groq", "whisper-large-v3").contains(&"Accurate"));
+    }
+}

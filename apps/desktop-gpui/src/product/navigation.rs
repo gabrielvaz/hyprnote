@@ -152,7 +152,8 @@ pub const PAGES: &[Page] = &[
         "AI",
         "Transcription",
         "product/AudioWaveformIcon.svg",
-        &["Configure Providers", "API Key"],
+        // Unlocked fork: the page lists "Your models" with an "Add model" picker.
+        &["Your models", "Add model", "API Key"],
         false,
     ),
     page_entry(
