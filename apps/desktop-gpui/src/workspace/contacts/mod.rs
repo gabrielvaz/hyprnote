@@ -35,7 +35,7 @@ use person::PersonPage;
 
 use super::sidebar::{floating_panel, floating_panel_body};
 use crate::ui::a11y::Accessible;
-use crate::ui::theme::{Theme, theme};
+use crate::ui::theme::{RADIUS_MD, RADIUS_SM, Theme, theme};
 
 pub enum ContactsEvent {
     Back,
@@ -133,6 +133,7 @@ pub(super) fn menu_trigger(
         .flex()
         .items_center()
         .justify_center()
+        .rounded(RADIUS_SM)
         .cursor_pointer()
         .map(|button| {
             if open {
@@ -201,6 +202,7 @@ pub(super) fn radio_item(
         .py(px(6.))
         .pl(px(32.))
         .pr_2()
+        .rounded(RADIUS_MD)
         .flex()
         .items_center()
         .text_color(colors.popover_foreground)
@@ -215,7 +217,12 @@ pub(super) fn radio_item(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(div().size(px(8.)).bg(colors.popover_foreground)),
+                    .child(
+                        div()
+                            .size(px(8.))
+                            .rounded_full()
+                            .bg(colors.popover_foreground),
+                    ),
             )
         })
         .child(label);
@@ -743,6 +750,7 @@ impl Contacts {
                 .group(id)
                 .h(px(32.))
                 .px_2()
+                .rounded(RADIUS_MD)
                 .flex()
                 .items_center()
                 .gap_2()
@@ -865,6 +873,7 @@ impl Contacts {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .rounded_full()
                     .bg(gpui::rgba(0x00000066))
                     .opacity(0.)
                     .group_hover("change-photo", |style| style.opacity(1.))

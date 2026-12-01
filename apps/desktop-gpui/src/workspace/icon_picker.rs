@@ -13,7 +13,7 @@ use super::{
 };
 use crate::ui::{
     input::{InputEvent, TextInput},
-    theme::{Theme, theme},
+    theme::{RADIUS_LG, RADIUS_SM, Theme, shadow_popover, theme},
 };
 
 const COLORS: [u32; 9] = [
@@ -185,6 +185,7 @@ impl IconPicker {
                     div()
                         .id("picker-clear")
                         .p_1()
+                        .rounded(RADIUS_SM)
                         .cursor_pointer()
                         .hover(|style| style.bg(colors.accent))
                         .on_click(cx.listener(move |_, _, _, cx| {
@@ -222,6 +223,7 @@ impl IconPicker {
                                     .flex()
                                     .items_center()
                                     .justify_center()
+                                    .rounded(RADIUS_SM)
                                     .bg(rgb(swatch))
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -237,6 +239,7 @@ impl IconPicker {
                                 div()
                                     .id("custom-color")
                                     .size(px(28.))
+                                    .rounded(RADIUS_SM)
                                     .overflow_hidden()
                                     .cursor_pointer()
                                     .when(self.hex.is_some(), |view| {
@@ -255,7 +258,7 @@ impl IconPicker {
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(div().size(px(24.)).bg(rgb(color)))
+                                .child(div().size(px(24.)).rounded(RADIUS_SM).bg(rgb(color)))
                                 .child(
                                     div()
                                         .text_xs()
@@ -291,6 +294,7 @@ impl IconPicker {
                                     .flex()
                                     .items_center()
                                     .justify_center()
+                                    .rounded(RADIUS_SM)
                                     .cursor_pointer()
                                     .when(selected, |view| view.bg(colors.accent))
                                     .hover(|style| style.bg(colors.accent))
@@ -382,6 +386,7 @@ impl IconPicker {
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
+                                                .rounded(RADIUS_SM)
                                                 .text_lg()
                                                 .cursor_pointer()
                                                 .hover(|style| style.bg(colors.accent))
@@ -460,12 +465,14 @@ impl Render for IconPicker {
         div()
             .w(px(420.))
             .p(px(2.))
+            .rounded(RADIUS_LG)
             .border_1()
             .border_color(colors.app_floating_border)
             .bg(colors.app_floating_chrome)
-            .shadow_lg()
+            .shadow(shadow_popover(colors.background.l < 0.5))
             .child(
                 div()
+                    .rounded(super::resource_list::FLOATING_BODY_RADIUS)
                     .overflow_hidden()
                     .border_1()
                     .border_color(colors.app_floating_border)

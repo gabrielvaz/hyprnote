@@ -13,11 +13,14 @@ use gpui::{
     prelude::*, px,
 };
 
-use super::{mutations::failure, resource_list::Glyph};
+use super::{
+    mutations::failure,
+    resource_list::{FLOATING_BODY_RADIUS, Glyph},
+};
 use crate::ui::a11y::Accessible;
 use crate::ui::{
     input::{InputEvent, TextInput},
-    theme::{Theme, theme},
+    theme::{RADIUS_MD, Theme, theme},
 };
 
 /// Folder paths the shipping picker offers: explicit folders plus folders that only exist on
@@ -320,6 +323,8 @@ impl FolderPicker {
             .gap_2()
             .px_2()
             .py(px(6.))
+            // Unlocked fork: the highlight is rounded inside the list's 8px padding.
+            .rounded(RADIUS_MD)
             .text_sm()
             .line_height(px(20.))
             .text_color(colors.foreground)
@@ -353,7 +358,9 @@ impl Render for FolderPicker {
             .flex_col()
             .capture_key_down(cx.listener(Self::key))
             .child(
+                // Unlocked fork: the panel follows the rounded popover ring around it.
                 div()
+                    .rounded(FLOATING_BODY_RADIUS)
                     .border_1()
                     .border_color(colors.app_floating_border)
                     .bg(colors.app_floating_panel)
@@ -426,6 +433,7 @@ impl Render for FolderPicker {
                     .gap_1()
                     .px_3()
                     .py(px(6.))
+                    .rounded(FLOATING_BODY_RADIUS)
                     .text_xs()
                     .line_height(px(16.))
                     .font_weight(crate::ui::theme::MEDIUM)

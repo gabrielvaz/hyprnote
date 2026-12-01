@@ -13,7 +13,7 @@ use super::{
 use crate::ui::a11y::Accessible;
 use crate::ui::{
     input::{InputEvent, TextInput},
-    theme::theme,
+    theme::{RADIUS_LG, RADIUS_SM, is_dark, shadow_card, theme},
 };
 
 pub(super) struct OrganizationPage {
@@ -59,6 +59,7 @@ impl Contacts {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = theme(window);
+        let dark = is_dark(window);
         let Page::Organization(page) = &self.page else {
             return div().into_any_element();
         };
@@ -199,11 +200,12 @@ impl Contacts {
                                                 })
                                                 .min_w_0()
                                                 .p_4()
+                                                .rounded(RADIUS_LG)
                                                 .border_1()
                                                 .border_color(colors.border)
                                                 .bg(colors.card)
                                                 .cursor_pointer()
-                                                .hover(|style| style.shadow_xs())
+                                                .hover(move |style| style.shadow(shadow_card(dark)))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.select(Some(Selection::Person(id.clone())), cx)
                                                 }))
@@ -261,6 +263,7 @@ impl Contacts {
                                                                             .flex()
                                                                             .items_center()
                                                                             .justify_center()
+                                                                            .rounded(RADIUS_SM)
                                                                             .cursor_pointer()
                                                                             .hover(move |style| style.bg(colors.accent))
                                                                             .child(
@@ -284,6 +287,7 @@ impl Contacts {
                                                                             .flex()
                                                                             .items_center()
                                                                             .justify_center()
+                                                                            .rounded(RADIUS_SM)
                                                                             .cursor_pointer()
                                                                             .hover(move |style| style.bg(colors.accent))
                                                                             .on_click(move |_, _, cx| {

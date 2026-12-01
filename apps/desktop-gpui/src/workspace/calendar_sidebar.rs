@@ -26,7 +26,7 @@ use super::{
     resource_list::{dialog_button, glass_dialog, modal},
 };
 use crate::ui::a11y::Accessible;
-use crate::ui::theme::{Theme, theme};
+use crate::ui::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, Theme, shadow_popover, theme};
 
 pub enum CalendarSidebarEvent {
     Back,
@@ -245,10 +245,11 @@ pub fn context_menu(
                 .role(gpui::Role::Menu)
                 .w(px(224.))
                 .p_1()
+                .rounded(RADIUS_LG)
                 .bg(colors.card)
                 .border_1()
                 .border_color(colors.border)
-                .shadow_lg()
+                .shadow(shadow_popover(colors.background.l < 0.5))
                 .text_color(colors.popover_foreground)
                 .occlude()
                 .on_mouse_down_out(move |_, window, cx| on_dismiss(&(), window, cx))
@@ -265,6 +266,7 @@ pub fn context_menu(
                                 .a11y_disabled(item.disabled)
                                 .h(px(30.))
                                 .px_3()
+                                .rounded(RADIUS_MD)
                                 .flex()
                                 .items_center()
                                 .text_sm()
@@ -685,6 +687,7 @@ impl CalendarSidebar {
             .id(id)
             .p_1()
             .flex_shrink_0()
+            .rounded(RADIUS_SM)
             .cursor_pointer()
             .hover(move |style| style.bg(colors.accent))
     }
@@ -729,6 +732,7 @@ impl CalendarSidebar {
                     .group(group.clone())
                     .mx(px(-8.))
                     .px_2()
+                    .rounded(RADIUS_MD)
                     .flex()
                     .items_center()
                     .gap_1()
@@ -997,7 +1001,7 @@ impl CalendarSidebar {
                     .text_xs()
                     .line_height(px(16.))
                     .text_color(rgb(AMBER_700))
-                    .child(div().size(px(10.)).bg(rgb(AMBER_500)))
+                    .child(div().size(px(10.)).rounded_full().bg(rgb(AMBER_500)))
                     .child(format!(
                         "Reconnect required for {} Calendar",
                         provider.name()
@@ -1113,6 +1117,7 @@ impl CalendarSidebar {
                                     )))
                                     .a11y_button("Refresh calendars")
                                     .p_1()
+                                    .rounded(RADIUS_SM)
                                     .cursor_pointer()
                                     .hover(move |style| style.bg(colors.accent))
                                     .child(
@@ -1196,6 +1201,7 @@ impl CalendarSidebar {
                 header
                     .mx(px(-8.))
                     .px_2()
+                    .rounded(RADIUS_MD)
                     .hover(move |style| style.bg(colors.accent))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -1263,6 +1269,7 @@ impl CalendarSidebar {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .rounded(RADIUS_SM)
                     .border_1()
                     .border_color(color)
                     .when(enabled, |check| {
@@ -1439,6 +1446,7 @@ impl Render for CalendarSidebar {
                             .flex()
                             .items_center()
                             .justify_center()
+                            .rounded(RADIUS_SM)
                             .cursor_pointer()
                             .hover(move |style| style.bg(colors.accent))
                             .on_click(

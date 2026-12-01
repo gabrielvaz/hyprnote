@@ -18,8 +18,16 @@ use super::catalog_icons::{self, TEMPLATE_ICONS};
 use crate::ui::a11y::Accessible;
 use crate::ui::{
     input::TextInput,
-    theme::{Theme, is_dark},
+    theme::{
+        RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XL, Theme, inner_radius, is_dark, shadow_card,
+        shadow_dialog, shadow_popover,
+    },
 };
+
+/// Whether `colors` is the dark palette, for helpers that only get the theme.
+fn dark(colors: Theme) -> bool {
+    colors.background.l < 0.5
+}
 
 /// Follows a live query until `cancel`, handing each snapshot (or error) to `apply`.
 pub fn watch<T: 'static>(
@@ -241,6 +249,7 @@ pub fn ghost_icon_button(
         .flex()
         .items_center()
         .justify_center()
+        .rounded(RADIUS_SM)
         .cursor_pointer()
         .hover(|style| style.bg(colors.accent))
         .child(
@@ -266,6 +275,7 @@ pub fn search_field(
             .items_center()
             .gap_2()
             .px_3()
+            .rounded(RADIUS_MD)
             .border_1()
             .border_color(colors.border)
             .bg(if focused {
@@ -310,6 +320,7 @@ pub fn list_row(
         .w_full()
         .px_3()
         .py_2()
+        .rounded(RADIUS_MD)
         .text_sm()
         .line_height(px(20.))
         .cursor_pointer()
@@ -348,20 +359,27 @@ pub fn empty_list(icon_name: &'static str, message: &'static str, colors: Theme)
         )
 }
 
-/// Shipping's `AppFloatingPanel` inside its chrome ring.
+/// The radius of `floating_menu_body` inside the 2px chrome ring (and its 1px border).
+pub const FLOATING_BODY_RADIUS: gpui::Pixels = px(9.);
+
+/// Shipping's `AppFloatingPanel` inside its chrome ring. Unlocked fork: `RADIUS_LG` corners
+/// that clip their content and the soft popover shadow.
 pub fn floating_menu(width: f32, colors: Theme) -> gpui::Div {
     div()
         .w(px(width))
         .p(px(2.))
+        .rounded(RADIUS_LG)
+        .overflow_hidden()
         .border_1()
         .border_color(colors.app_floating_border)
         .bg(colors.app_floating_chrome)
-        .shadow_lg()
+        .shadow(shadow_popover(dark(colors)))
 }
 
 pub fn floating_menu_body(colors: Theme) -> gpui::Div {
     div()
         .p(px(6.))
+        .rounded(FLOATING_BODY_RADIUS)
         .border_1()
         .border_color(colors.app_floating_border)
         .bg(colors.app_floating_panel)
@@ -394,6 +412,7 @@ pub fn menu_item(
         .items_center()
         .text_sm()
         .line_height(px(20.))
+        .rounded(RADIUS_MD)
         .when(destructive, |item| item.text_color(red))
         .when_else(
             disabled,
@@ -408,10 +427,11 @@ pub fn context_menu(colors: Theme) -> gpui::Div {
     div()
         .w(px(224.))
         .p_1()
+        .rounded(RADIUS_LG)
         .bg(colors.card)
         .border_1()
         .border_color(colors.border)
-        .shadow_lg()
+        .shadow(shadow_popover(dark(colors)))
 }
 
 pub fn context_item(
@@ -424,6 +444,7 @@ pub fn context_item(
         .a11y_menu_item(label)
         .h(px(30.))
         .px_3()
+        .rounded(inner_radius(RADIUS_LG, px(4.)))
         .flex()
         .items_center()
         .text_sm()
@@ -519,16 +540,11 @@ pub fn glass_dialog(colors: Theme) -> Stateful<gpui::Div> {
         .flex()
         .flex_col()
         .gap_4()
+        .rounded(RADIUS_XL)
         .border_1()
         .border_color(colors.border.opacity(0.45))
         .bg(colors.card.opacity(0.6))
-        .shadow(vec![gpui::BoxShadow {
-            color: gpui::hsla(0., 0., 0., 0.32),
-            offset: gpui::point(px(0.), px(24.)),
-            blur_radius: px(70.),
-            spread_radius: px(0.),
-            inset: false,
-        }])
+        .shadow(shadow_dialog(dark(colors)))
         .occlude()
 }
 
@@ -549,6 +565,7 @@ pub fn dialog_button(
         .text_xs()
         .line_height(px(16.))
         .font_weight(crate::ui::theme::MEDIUM)
+        .rounded(RADIUS_MD)
         .cursor_pointer()
         .shadow_sm()
         .a11y_button(label)
@@ -583,6 +600,7 @@ pub fn share_button(id: &'static str, colors: Theme) -> Stateful<gpui::Div> {
         .flex()
         .items_center()
         .gap(px(6.))
+        .rounded(RADIUS_MD)
         .text_xs()
         .line_height(px(16.))
         .font_weight(crate::ui::theme::MEDIUM)
@@ -634,6 +652,7 @@ impl WarningToast {
                 .text_xs()
                 .line_height(px(16.))
                 .font_weight(crate::ui::theme::MEDIUM)
+                .rounded(RADIUS_MD)
                 .cursor_pointer()
                 .a11y_button(label)
                 .map(|button| {
@@ -661,12 +680,13 @@ impl WarningToast {
                 .bottom(px(16.))
                 .right(px(16.))
                 .w(px(320.))
+                .rounded(RADIUS_LG)
                 .overflow_hidden()
                 .border_1()
                 .border_color(colors.border.opacity(0.7))
                 .bg(colors.popover)
                 .text_color(colors.popover_foreground)
-                .shadow_md()
+                .shadow(shadow_card(is_dark(window)))
                 .occlude()
                 .child(
                     div()
@@ -718,6 +738,9 @@ impl WarningToast {
                         .gap_3()
                         .border_t_1()
                         .border_color(colors.border.opacity(0.6))
+                        // GPUI clips to rectangles: the footer's fill follows the toast's
+                        // rounded bottom itself (`RADIUS_LG` less the 1px border).
+                        .rounded_b(RADIUS_LG - px(1.))
                         .bg(colors.muted.opacity(0.5))
                         .text_size(px(11.))
                         .text_color(colors.muted_foreground)
@@ -752,14 +775,21 @@ impl WarningToast {
                                 .font_weight(crate::ui::theme::MEDIUM)
                                 .child(if self.paused { "Resume" } else { "Pause" }),
                         )
+                        // Inset by the corner radius so the bar stays inside the rounded corners.
                         .child(
                             div()
                                 .absolute()
-                                .left_0()
+                                .left(RADIUS_LG)
+                                .right(RADIUS_LG)
                                 .bottom_0()
                                 .h(px(2.))
-                                .w(gpui::relative(progress))
-                                .bg(rgb(0x3b82f6)),
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui::relative(progress))
+                                        .rounded_full()
+                                        .bg(rgb(0x3b82f6)),
+                                ),
                         ),
                 ),
         )

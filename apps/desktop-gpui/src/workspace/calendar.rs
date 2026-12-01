@@ -24,7 +24,7 @@ use super::{
     mutations::{failure, statement, transaction},
 };
 use crate::ui::a11y::Accessible;
-use crate::ui::theme::{Theme, theme};
+use crate::ui::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, Theme, shadow_popover, theme};
 
 const COMPACT_PAST_DAYS: u64 = 42;
 const COMPACT_FUTURE_DAYS: u64 = 42;
@@ -1078,6 +1078,7 @@ fn primary_button(
         .items_center()
         .justify_center()
         .gap_2()
+        .rounded(RADIUS_MD)
         .bg(colors.primary)
         .text_color(colors.primary_foreground)
         .text_xs()
@@ -1109,6 +1110,7 @@ fn secondary_button(
         .items_center()
         .justify_center()
         .gap_2()
+        .rounded(RADIUS_MD)
         .bg(colors.secondary)
         .text_color(colors.secondary_foreground)
         .text_xs()
@@ -1137,13 +1139,15 @@ fn floating(width: f32, colors: Theme, content: impl IntoElement) -> gpui::Div {
     div()
         .w(px(width))
         .p(px(2.))
+        .rounded(RADIUS_LG)
         .border_1()
         .border_color(colors.app_floating_border)
         .bg(colors.app_floating_chrome)
         .text_color(colors.popover_foreground)
-        .shadow_lg()
+        .shadow(shadow_popover(colors.background.l < 0.5))
         .child(
             div()
+                .rounded(super::resource_list::FLOATING_BODY_RADIUS)
                 .border_1()
                 .border_color(colors.app_floating_border)
                 .bg(colors.app_floating_panel)
@@ -1185,6 +1189,8 @@ impl CalendarView {
             .flex_shrink_0()
             .text_xs()
             .line_height(px(CHIP_HEIGHT))
+            .rounded(RADIUS_SM)
+            .overflow_hidden()
             .cursor_pointer()
             .hover(|style| style.opacity(0.8))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1227,7 +1233,8 @@ impl CalendarView {
             let marker = div()
                 .w(px(if item.note { 4. } else { 2.5 }))
                 .flex_shrink_0()
-                .self_stretch();
+                .self_stretch()
+                .rounded_full();
             chip.flex()
                 .items_center()
                 .gap_1()
@@ -1401,6 +1408,7 @@ impl CalendarView {
                                     .flex()
                                     .flex_shrink_0()
                                     .items_center()
+                                    .rounded(RADIUS_MD)
                                     .bg(colors.primary)
                                     .text_color(colors.primary_foreground)
                                     .text_xs()
@@ -1474,6 +1482,7 @@ impl CalendarView {
             .flex()
             .items_center()
             .gap_2()
+            .rounded(RADIUS_MD)
             .bg(colors.secondary)
             .text_color(colors.secondary_foreground)
             .text_xs()
@@ -1791,6 +1800,8 @@ impl CalendarView {
                         .flex()
                         .items_center()
                         .justify_center()
+                        // Unlocked fork: today's date sits in a circle.
+                        .rounded_full()
                         .text_sm()
                         .font_weight(crate::ui::theme::MEDIUM)
                         .text_color(if today {
@@ -1911,6 +1922,7 @@ impl CalendarView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
+                                .rounded(RADIUS_SM)
                                 .cursor_pointer()
                                 .hover(move |style| style.bg(colors.accent))
                                 .child(icon("workspace/RefreshIcon.svg", 14., colors.foreground))
@@ -1924,6 +1936,7 @@ impl CalendarView {
                     .h(px(28.))
                     .flex()
                     .items_center()
+                    .rounded(RADIUS_MD)
                     .overflow_hidden()
                     .border_1()
                     .border_color(colors.border)

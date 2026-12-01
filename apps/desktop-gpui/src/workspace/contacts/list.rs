@@ -18,7 +18,7 @@ use crate::ui::a11y::Accessible;
 use crate::{
     ui::{
         input::{InputEvent, TextInput},
-        theme::{Theme, theme},
+        theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, Theme, shadow_popover, theme},
     },
     workspace::sidebar::{floating_panel, floating_panel_body},
 };
@@ -38,7 +38,7 @@ pub(super) fn you_badge(colors: Theme) -> impl IntoElement {
     text_xs(div())
         .flex_shrink_0()
         .px_1p5()
-        .rounded_sm()
+        .rounded(RADIUS_SM)
         .bg(colors.muted)
         .text_color(colors.muted_foreground)
         .debug_selector(|| "contact-you-badge".into())
@@ -57,6 +57,7 @@ impl Render for Dragged {
         text_sm(div())
             .px_3()
             .py_2()
+            .rounded(RADIUS_MD)
             .bg(colors.accent)
             .font_weight(crate::ui::theme::MEDIUM)
             .child(self.label.clone())
@@ -251,6 +252,7 @@ impl ContactsList {
             .flex()
             .items_center()
             .gap_2()
+            .rounded(RADIUS_MD)
             .overflow_hidden()
             .cursor_pointer()
             .map(|row| {
@@ -617,6 +619,7 @@ impl ContactsList {
                 .flex()
                 .items_center()
                 .gap_2()
+                .rounded(RADIUS_MD)
                 .border_1()
                 .border_color(colors.border)
                 .bg(if focused { colors.accent } else { colors.muted })
@@ -680,6 +683,7 @@ impl ContactsList {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .rounded(RADIUS_MD)
                     .border_1()
                     .border_color(colors.border)
                     .bg(if focused {
@@ -738,10 +742,11 @@ impl ContactsList {
                     .role(gpui::Role::Menu)
                     .w(px(224.))
                     .p_1()
+                    .rounded(RADIUS_LG)
                     .bg(colors.card)
                     .border_1()
                     .border_color(colors.border)
-                    .shadow_lg()
+                    .shadow(shadow_popover(colors.background.l < 0.5))
                     .occlude()
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                         this.menu = None;
@@ -755,6 +760,7 @@ impl ContactsList {
                             .a11y_menu_item(label.clone())
                             .h(px(30.))
                             .px_3()
+                            .rounded(RADIUS_MD)
                             .flex()
                             .items_center()
                             .cursor_pointer()

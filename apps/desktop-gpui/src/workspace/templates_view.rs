@@ -31,7 +31,7 @@ use crate::{
     },
     ui::{
         input::{InputEvent, TextInput},
-        theme::{Theme, is_dark, monospace_font, theme},
+        theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, Theme, is_dark, monospace_font, theme},
     },
 };
 
@@ -1059,6 +1059,7 @@ impl TemplatesView {
             .group(id)
             .h(px(28.))
             .px_2()
+            .rounded(RADIUS_MD)
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -1132,6 +1133,7 @@ impl TemplatesView {
                                         .flex()
                                         .items_center()
                                         .justify_center()
+                                        .rounded(RADIUS_SM)
                                         .cursor_pointer()
                                         .hover(|style| style.bg(colors.accent))
                                         .on_click(
@@ -1194,6 +1196,7 @@ impl TemplatesView {
                                     .flex()
                                     .items_center()
                                     .justify_center()
+                                    .rounded(RADIUS_SM)
                                     .cursor_pointer()
                                     .hover(|style| style.bg(colors.accent))
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1319,6 +1322,7 @@ impl TemplatesView {
             div()
                 .h(px(24.))
                 .px_2()
+                .rounded(RADIUS_SM)
                 .flex()
                 .items_center()
                 .gap_1()
@@ -1533,6 +1537,7 @@ impl TemplatesView {
                                             .h(px(100.))
                                             .w_full()
                                             .p_3()
+                                            .rounded(RADIUS_MD)
                                             .border_1()
                                             .text_sm()
                                             .line_height(px(20.))
@@ -1565,6 +1570,7 @@ impl TemplatesView {
                             .flex()
                             .items_center()
                             .gap_4()
+                            .rounded(RADIUS_MD)
                             .border_1()
                             .border_color(colors.border)
                             .bg(colors.card)
@@ -1699,6 +1705,7 @@ impl TemplatesView {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .rounded(RADIUS_MD)
                     .border_1()
                     .border_color(colors.input)
                     .bg(colors.background)
@@ -1849,6 +1856,7 @@ impl TemplatesView {
                                             .flex()
                                             .items_center()
                                             .gap_2()
+                                            .rounded(RADIUS_MD)
                                             .border_1()
                                             .border_color(colors.input)
                                             .bg(colors.background)
@@ -1878,6 +1886,7 @@ impl TemplatesView {
                                                 .min_h(px(448.))
                                                 .px_4()
                                                 .py_3()
+                                                .rounded(RADIUS_LG)
                                                 .border_1()
                                                 .border_color(colors.border)
                                                 .bg(colors.card)
@@ -1899,6 +1908,7 @@ impl TemplatesView {
                                                     .px_4()
                                                     .flex()
                                                     .items_center()
+                                                    .rounded(RADIUS_MD)
                                                     .bg(colors.primary)
                                                     .text_color(colors.primary_foreground)
                                                     .text_sm()

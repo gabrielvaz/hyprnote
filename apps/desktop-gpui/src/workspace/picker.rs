@@ -26,7 +26,7 @@ use crate::{
     product::account,
     ui::{
         input::{InputEvent, TextInput},
-        theme::{system_font, theme},
+        theme::{RADIUS_MD, RADIUS_SM, RADIUS_XL, is_dark, shadow_dialog, system_font, theme},
     },
 };
 
@@ -434,6 +434,7 @@ impl NotePicker {
             .gap_3()
             .px_3()
             .py(px(10.))
+            .rounded(RADIUS_MD)
             .text_size(px(14.))
             .line_height(px(20.))
             .text_color(muted)
@@ -625,6 +626,7 @@ impl Render for NotePicker {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .rounded(RADIUS_SM)
                     .bg(colors.accent.opacity(0.8))
                     .child(
                         svg()
@@ -714,11 +716,13 @@ impl Render for NotePicker {
                         div()
                             .flex()
                             .flex_col()
+                            // Unlocked fork: a rounded, softly lifted command palette.
+                            .rounded(RADIUS_XL)
                             .overflow_hidden()
                             .border_1()
                             .border_color(colors.border.opacity(0.8))
                             .bg(colors.background)
-                            .shadow_2xl()
+                            .shadow(shadow_dialog(is_dark(window)))
                             .child(header)
                             .child(results)
                             .when_some(highlighted, |view, title| {

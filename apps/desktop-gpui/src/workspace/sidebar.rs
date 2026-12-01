@@ -20,7 +20,7 @@ use super::{
 use crate::chat::state::ChatEvent;
 use crate::contracts::{MeetingIntent, WorkspaceEvent};
 use crate::ui::a11y::Accessible;
-use crate::ui::theme::{Theme, theme};
+use crate::ui::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, Theme, shadow_popover, theme};
 
 const MENU_WIDTH: f32 = 224.;
 const SUBMENU_WIDTH: f32 = 176.;
@@ -127,6 +127,7 @@ fn chrome_button(
         .flex()
         .items_center()
         .justify_center()
+        .rounded(RADIUS_SM)
         .cursor_pointer()
         .hover(|style| style.bg(colors.accent))
         .child(
@@ -153,6 +154,7 @@ fn nav_item(
         .w_full()
         .h(px(32.))
         .px_3()
+        .rounded(RADIUS_MD)
         .flex()
         .items_center()
         .gap_2()
@@ -197,6 +199,7 @@ fn menu_item(
         .id(id)
         .h(px(MENU_ITEM_HEIGHT))
         .px_2()
+        .rounded(RADIUS_MD)
         .flex()
         .items_center()
         .gap_2()
@@ -213,15 +216,18 @@ pub(super) fn floating_panel(width: f32, colors: Theme) -> gpui::Div {
     div()
         .w(px(width))
         .p(px(2.))
+        .rounded(RADIUS_LG)
+        .overflow_hidden()
         .border_1()
         .border_color(colors.app_floating_border)
         .bg(colors.app_floating_chrome)
-        .shadow_lg()
+        .shadow(shadow_popover(colors.background.l < 0.5))
 }
 
 pub(super) fn floating_panel_body(colors: Theme) -> gpui::Div {
     div()
         .p(px(6.))
+        .rounded(super::resource_list::FLOATING_BODY_RADIUS)
         .border_1()
         .border_color(colors.app_floating_border)
         .bg(colors.app_floating_panel)
@@ -649,11 +655,12 @@ impl WorkspaceView {
                             .top(px(2.))
                             .right(px(2.))
                             .size(px(10.))
+                            .rounded_full()
                             .bg(colors.background)
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(div().size(px(6.)).bg(gpui::rgb(0xfb2c36))),
+                            .child(div().size(px(6.)).rounded_full().bg(gpui::rgb(0xfb2c36))),
                     )
                 }),
             )

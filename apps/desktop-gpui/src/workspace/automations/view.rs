@@ -28,7 +28,9 @@ use crate::{
     },
     ui::{
         input::{InputEvent, TextInput},
-        theme::{Theme, is_dark, theme},
+        theme::{
+            RADIUS_LG, RADIUS_MD, RADIUS_SM, Theme, is_dark, shadow_card, shadow_popover, theme,
+        },
     },
     workspace::{
         automation_runner::{AutomationClient, Choice, Connection, TargetList},
@@ -1106,6 +1108,7 @@ impl AutomationsView {
                     .flex_col()
                     .items_center()
                     .justify_center()
+                    .rounded(RADIUS_LG)
                     .border_1()
                     .border_dashed()
                     .border_color(colors.border)
@@ -1116,6 +1119,7 @@ impl AutomationsView {
                             .flex()
                             .items_center()
                             .justify_center()
+                            .rounded(RADIUS_MD)
                             .border_1()
                             .border_color(colors.border)
                             .bg(colors.background)
@@ -1442,6 +1446,7 @@ impl AutomationsView {
         cards.push(arrow(colors));
         cards.push(self.render_add_step(workflow, colors, cx));
         div()
+            .rounded(RADIUS_LG)
             .overflow_hidden()
             .border_1()
             .border_color(colors.border)
@@ -1516,6 +1521,7 @@ impl AutomationsView {
             .items_center()
             .justify_between()
             .gap_3()
+            .rounded(RADIUS_LG)
             .border_1()
             .border_dashed()
             .border_color(colors.border)
@@ -1553,6 +1559,7 @@ impl AutomationsView {
                             .flex()
                             .items_center()
                             .justify_between()
+                            .rounded(RADIUS_MD)
                             .border_1()
                             .border_color(colors.input)
                             .shadow_xs()
@@ -1850,6 +1857,7 @@ impl AutomationsView {
                             .px_3()
                             .flex()
                             .items_center()
+                            .rounded(RADIUS_MD)
                             .border_1()
                             .border_color(colors.input)
                             .shadow_xs()
@@ -2294,6 +2302,7 @@ impl AutomationsView {
                                     .px_3()
                                     .flex()
                                     .items_center()
+                                    .rounded(RADIUS_MD)
                                     .border_1()
                                     .border_color(colors.border)
                                     .bg(colors.accent.opacity(0.5))
@@ -2369,6 +2378,7 @@ impl AutomationsView {
                                     .px_3()
                                     .flex()
                                     .items_center()
+                                    .rounded(RADIUS_MD)
                                     .border_1()
                                     .border_color(colors.border)
                                     .bg(colors.accent.opacity(0.5))
@@ -2404,6 +2414,7 @@ impl AutomationsView {
                                     .id(ElementId::Name(format!("notion-{}", page.id).into()))
                                     .px_3()
                                     .py(px(6.))
+                                    .rounded(RADIUS_MD)
                                     .text_xs()
                                     .line_height(px(16.))
                                     .cursor_pointer()
@@ -2824,6 +2835,7 @@ impl AutomationsView {
                     .flex()
                     .items_start()
                     .gap_3()
+                    .rounded(RADIUS_LG)
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.card)
@@ -2835,6 +2847,7 @@ impl AutomationsView {
                             .flex()
                             .items_center()
                             .justify_center()
+                            .rounded(RADIUS_MD)
                             .bg(bg)
                             .text_color(fg)
                             .text_xs()
@@ -2922,6 +2935,7 @@ impl AutomationsView {
         };
         let last_run = self.settings.starter_last_run(id);
         let section = div()
+            .rounded(RADIUS_LG)
             .overflow_hidden()
             .border_1()
             .border_color(colors.border)
@@ -2944,6 +2958,8 @@ impl AutomationsView {
                         .py_4()
                         .border_t_1()
                         .border_color(colors.border)
+                        // The section's last row: its fill follows the rounded bottom.
+                        .rounded_b(RADIUS_LG - px(1.))
                         .bg(colors.muted.opacity(0.35))
                         .child(
                             div()
@@ -3068,12 +3084,13 @@ impl Toast {
                 .bottom(px(16.))
                 .right(px(16.))
                 .w(px(320.))
+                .rounded(RADIUS_LG)
                 .overflow_hidden()
                 .border_1()
                 .border_color(colors.border.opacity(0.7))
                 .bg(colors.popover)
                 .text_color(colors.popover_foreground)
-                .shadow_md()
+                .shadow(shadow_card(colors.background.l < 0.5))
                 .occlude()
                 .child(
                     div()
@@ -3115,6 +3132,8 @@ impl Toast {
                         .gap_3()
                         .border_t_1()
                         .border_color(colors.border.opacity(0.6))
+                        // GPUI clips to rectangles: the footer follows the toast's corners.
+                        .rounded_b(RADIUS_LG - px(1.))
                         .bg(colors.muted.opacity(0.5))
                         .text_size(px(11.))
                         .text_color(colors.muted_foreground)
@@ -3144,14 +3163,21 @@ impl Toast {
                                 .font_weight(crate::ui::theme::MEDIUM)
                                 .child(if self.paused { "Resume" } else { "Pause" }),
                         )
+                        // Inset by the corner radius so the bar stays inside the rounded corners.
                         .child(
                             div()
                                 .absolute()
-                                .left_0()
+                                .left(RADIUS_LG)
+                                .right(RADIUS_LG)
                                 .bottom_0()
                                 .h(px(2.))
-                                .w(gpui::relative(progress))
-                                .bg(bar),
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui::relative(progress))
+                                        .rounded_full()
+                                        .bg(bar),
+                                ),
                         ),
                 ),
         )
@@ -3288,6 +3314,7 @@ fn button(
         .id(id)
         .h(px(28.))
         .px_2()
+        .rounded(RADIUS_MD)
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -3342,6 +3369,7 @@ fn button_ghost_icon(id: &str, colors: Theme) -> Stateful<Div> {
         .flex()
         .items_center()
         .justify_center()
+        .rounded(RADIUS_SM)
         .cursor_pointer()
         .hover(|style| style.bg(colors.accent))
         .child(
@@ -3359,6 +3387,7 @@ fn badge(label: &'static str, small: bool, colors: Theme) -> Div {
         .flex_shrink_0()
         .px(px(if small { 7. } else { 9. }))
         .py(px(1.))
+        .rounded(RADIUS_SM)
         .border_1()
         .border_color(colors.border)
         .text_xs()
@@ -3399,6 +3428,7 @@ fn select_trigger(
         .items_center()
         .justify_between()
         .gap_2()
+        .rounded(RADIUS_MD)
         .border_1()
         .border_color(colors.input)
         .shadow_xs()
@@ -3440,11 +3470,12 @@ fn select_menu(options: Vec<SelectOption>, width: Option<f32>, colors: Theme) ->
             .p_1()
             .flex()
             .flex_col()
+            .rounded(RADIUS_LG)
             .border_1()
             .border_color(colors.border)
             .bg(colors.popover)
             .text_color(colors.popover_foreground)
-            .shadow_md()
+            .shadow(shadow_popover(colors.background.l < 0.5))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(options.into_iter().map(|option| {
@@ -3455,6 +3486,7 @@ fn select_menu(options: Vec<SelectOption>, width: Option<f32>, colors: Theme) ->
                     .py(px(6.))
                     .pl_2()
                     .pr_8()
+                    .rounded(RADIUS_MD)
                     .text_sm()
                     .line_height(px(20.))
                     .whitespace_nowrap()
@@ -3513,6 +3545,8 @@ fn checkbox(checked: bool, colors: Theme) -> Div {
         .flex()
         .items_center()
         .justify_center()
+        // A 13px box: `RADIUS_SM` would read as a circle.
+        .rounded(px(3.))
         .map(|box_| {
             if checked {
                 box_.bg(colors.primary).child(list::icon(
@@ -3620,6 +3654,7 @@ fn workflow_card(
         .flex()
         .items_start()
         .gap_3()
+        .rounded(RADIUS_LG)
         .border_1()
         .border_color(colors.border)
         .bg(colors.card)
@@ -3631,6 +3666,7 @@ fn workflow_card(
                 .flex()
                 .items_center()
                 .justify_center()
+                .rounded(RADIUS_MD)
                 .bg(bg)
                 .text_color(fg)
                 .text_xs()

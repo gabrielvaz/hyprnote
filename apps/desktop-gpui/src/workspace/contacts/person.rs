@@ -17,7 +17,7 @@ use crate::ui::a11y::Accessible;
 use crate::{
     ui::{
         input::{InputEvent, TextInput},
-        theme::{Theme, theme},
+        theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, Theme, shadow_popover, theme},
     },
     workspace::sidebar::{floating_panel, floating_panel_body},
 };
@@ -593,6 +593,7 @@ impl Contacts {
                             .ml(px(-8.))
                             .h(px(28.))
                             .px_2()
+                            .rounded(RADIUS_MD)
                             .flex()
                             .items_center()
                             .w_auto()
@@ -658,6 +659,7 @@ impl Contacts {
             .ml(px(-8.))
             .px_2()
             .py_1()
+            .rounded(RADIUS_MD)
             .flex()
             .items_center()
             .cursor_pointer()
@@ -736,6 +738,8 @@ impl Contacts {
                 .w_full()
                 .px_3()
                 .py_2()
+                // The list is rounded and GPUI clips to rectangles: the highlight follows it.
+                .rounded(RADIUS_MD - px(1.))
                 .flex()
                 .items_center()
                 .text_size(px(14.))
@@ -762,6 +766,7 @@ impl Contacts {
             .w_full()
             .flex()
             .flex_col()
+            .rounded(RADIUS_MD)
             .overflow_hidden()
             .border_1()
             .border_color(colors.border)
@@ -780,6 +785,7 @@ impl Contacts {
                             .flex()
                             .items_center()
                             .justify_center()
+                            .rounded(RADIUS_SM)
                             .bg(colors.muted)
                             .child(
                                 svg()
@@ -812,6 +818,7 @@ impl Contacts {
                                 .flex()
                                 .items_center()
                                 .justify_center()
+                                .rounded(RADIUS_SM)
                                 .bg(colors.accent)
                                 .child(text_xs(div()).child("+")),
                         )
@@ -868,6 +875,7 @@ impl Contacts {
                                         .flex()
                                         .items_center()
                                         .gap_2()
+                                        .rounded(RADIUS_MD)
                                         .border_1()
                                         .border_color(colors.border)
                                         .bg(colors.muted)
@@ -956,6 +964,7 @@ impl Contacts {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .rounded(RADIUS_MD)
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.muted)
@@ -992,6 +1001,7 @@ impl Contacts {
                             .flex()
                             .items_center()
                             .font_weight(crate::ui::theme::MEDIUM)
+                            .rounded(RADIUS_MD)
                             .bg(colors.primary)
                             .text_color(colors.primary_foreground)
                             .shadow_xs()
@@ -1188,6 +1198,7 @@ impl Contacts {
                     .group("enrich-contact-button")
                     .h(px(28.))
                     .px_2()
+                    .rounded(RADIUS_MD)
                     .flex()
                     .items_center()
                     .gap_2()
@@ -1229,11 +1240,12 @@ impl Contacts {
                         .w(px(288.))
                         .px_3()
                         .py(px(10.))
+                        .rounded(RADIUS_LG)
                         .border_1()
                         .border_color(colors.border)
                         .bg(colors.popover)
                         .text_color(colors.popover_foreground)
-                        .shadow_sm()
+                        .shadow(shadow_popover(colors.background.l < 0.5))
                         .child(
                             svg()
                                 .path("contacts/PopoverArrow.svg")
@@ -1392,6 +1404,7 @@ impl Contacts {
                             .w_full()
                             .px_2()
                             .py_2()
+                            .rounded(RADIUS_MD)
                             .flex()
                             .items_center()
                             .gap_3()
@@ -1406,6 +1419,7 @@ impl Contacts {
                                 div()
                                     .size(px(6.))
                                     .flex_shrink_0()
+                                    .rounded_full()
                                     .bg(colors.muted_foreground),
                             )
                             .child(
@@ -1447,6 +1461,7 @@ impl Contacts {
             .flex()
             .items_center()
             .gap_2()
+            .rounded(RADIUS_MD)
             .border_1()
             .border_color(colors.border)
             .bg(if focused {
@@ -1542,6 +1557,7 @@ fn summary(facts: &[SharedString], colors: Theme) -> impl IntoElement {
         .child(
             div()
                 .p_4()
+                .rounded(RADIUS_LG)
                 .border_1()
                 .border_color(colors.border)
                 .bg(colors.muted)
@@ -1570,7 +1586,9 @@ fn summary(facts: &[SharedString], colors: Theme) -> impl IntoElement {
                                         .pl(px(3.5))
                                         .flex()
                                         .items_center()
-                                        .child(div().size(px(5.)).bg(colors.foreground)),
+                                        .child(
+                                            div().size(px(5.)).rounded_full().bg(colors.foreground),
+                                        ),
                                 )
                                 .child(div().flex_1().min_w_0().child(fact.clone()))
                         })))

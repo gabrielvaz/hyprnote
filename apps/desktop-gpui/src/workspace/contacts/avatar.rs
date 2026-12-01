@@ -230,6 +230,8 @@ pub fn facehash(name: &str, size: f32) -> gpui::Div {
         .size(px(size))
         .flex_shrink_0()
         .relative()
+        // Unlocked fork: avatars are circles.
+        .rounded_full()
         .shadow(vec![gpui::BoxShadow {
             color: rgba(0x00000014).into(),
             offset: gpui::point(px(0.), px(1.)),
@@ -242,6 +244,7 @@ pub fn facehash(name: &str, size: f32) -> gpui::Div {
                 .absolute()
                 .inset_0()
                 .size_full()
+                .rounded_full()
                 .object_fit(ObjectFit::Cover),
         )
         .when(!initials.is_empty(), |view| {
@@ -263,6 +266,7 @@ pub fn facehash(name: &str, size: f32) -> gpui::Div {
             div()
                 .absolute()
                 .inset_0()
+                .rounded_full()
                 .border_1()
                 .border_color(rgba(0x0000001a)),
         )
@@ -278,6 +282,7 @@ pub fn contact_image(data_url: &str, fallback: &str, size: f32) -> gpui::Div {
         .size(px(size))
         .flex_shrink_0()
         .relative()
+        .rounded_full()
         .shadow(vec![gpui::BoxShadow {
             color: rgba(0x0000000d).into(),
             offset: gpui::point(px(0.), px(1.)),
@@ -290,12 +295,14 @@ pub fn contact_image(data_url: &str, fallback: &str, size: f32) -> gpui::Div {
                 .absolute()
                 .inset_0()
                 .size_full()
+                .rounded_full()
                 .object_fit(ObjectFit::Cover),
         )
         .child(
             div()
                 .absolute()
                 .inset_0()
+                .rounded_full()
                 .border_1()
                 .border_color(rgba(0x0000001a)),
         )
@@ -325,6 +332,7 @@ pub fn organization(
         .flex()
         .items_center()
         .justify_center()
+        .rounded_full()
         .bg(background)
         .child(
             svg()

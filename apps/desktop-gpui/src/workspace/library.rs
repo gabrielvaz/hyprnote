@@ -19,7 +19,9 @@ use crate::meeting::{
     widgets::{dancing_sticks, spinner as spinner_icon},
 };
 use crate::ui::input::{InputEvent, TextInput};
-use crate::ui::theme::{Theme, tabular_numbers, theme};
+use crate::ui::theme::{
+    RADIUS_LG, RADIUS_MD, RADIUS_SM, Theme, shadow_card, shadow_popover, tabular_numbers, theme,
+};
 
 const HEADING_HEIGHT: f32 = 28.;
 /// Space above every date heading after the first, separating it from the previous day's notes.
@@ -670,6 +672,7 @@ impl LibraryView {
                         .when_some(label, |view, label| {
                             view.child(
                                 div()
+                                    .rounded(RADIUS_SM)
                                     .border_1()
                                     .border_color(rgb(RED_500))
                                     .bg(rgb(RED_500))
@@ -823,6 +826,7 @@ impl LibraryView {
             .when(upcoming.is_some(), |view| view.pl_4())
             .when(live, |view| view.pr_10())
             .when(lock_glyph.is_some(), |view| view.pr(px(lock_right + 22.)))
+            .rounded(RADIUS_MD)
             .cursor_pointer()
             .overflow_hidden()
             // Selection and live recording show without a fill: the selected title is semibold
@@ -952,6 +956,7 @@ impl LibraryView {
                     .ml(px(-5.))
                     .flex()
                     .items_center()
+                    .rounded(RADIUS_SM)
                     .border_1()
                     .border_color(colors.ring)
                     .bg(colors.background)
@@ -1048,6 +1053,7 @@ impl LibraryView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
+                                .rounded(RADIUS_SM)
                                 .text_color(meter)
                                 .hover(|style| style.bg(colors.accent))
                                 .cursor_pointer()
@@ -1155,7 +1161,7 @@ impl LibraryView {
                         chip("open-calendar", colors)
                             .text_color(colors.muted_foreground)
                             .font_weight(crate::ui::theme::MEDIUM)
-                            .shadow_xs()
+                            .shadow(shadow_card(colors.background.l < 0.5))
                             .hover(|style| style.bg(colors.accent).text_color(colors.foreground))
                             .child(
                                 chip_icon("workspace/Calendar03Icon.svg", 12.)
@@ -1178,7 +1184,7 @@ impl LibraryView {
                             .bg(colors.destructive)
                             .text_color(colors.destructive_foreground)
                             .font_weight(crate::ui::theme::MEDIUM)
-                            .shadow_md()
+                            .shadow(shadow_card(colors.background.l < 0.5))
                             .child(
                                 chip_icon("workspace/ArrowUp02IconBold.svg", 12.)
                                     .text_color(colors.destructive_foreground),
@@ -1198,7 +1204,6 @@ impl LibraryView {
         (top, bottom)
     }
 
-    // Unlocked fork: the "Now" chip is a rounded pill, like the fork's other pills.
     fn now_chip(
         &self,
         row: usize,
@@ -1210,8 +1215,7 @@ impl LibraryView {
         chip(if up { "now-up" } else { "now-down" }, colors)
             .text_color(colors.foreground)
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .rounded_full()
-            .shadow_md()
+            .shadow(shadow_card(colors.background.l < 0.5))
             .hover(|style| style.bg(colors.accent))
             .when(up, |view| view.child(arrow("workspace/ArrowUp02Icon.svg")))
             .child("Now")
@@ -1279,6 +1283,8 @@ fn heading(label: Arc<str>, colors: Theme) -> gpui::Div {
         .child(gpui::SharedString::from(label))
 }
 
+/// Unlocked fork: the timeline's floating chips ("Open calendar", the upcoming meeting, "Now")
+/// are rounded pills, like the fork's other pills.
 fn chip(id: &'static str, colors: Theme) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
@@ -1288,6 +1294,7 @@ fn chip(id: &'static str, colors: Theme) -> gpui::Stateful<gpui::Div> {
         .items_center()
         .gap_1()
         .px(px(10.))
+        .rounded_full()
         .border_1()
         .border_color(colors.border)
         .bg(colors.card)
@@ -1430,10 +1437,11 @@ impl Render for LibraryView {
                                 .role(gpui::Role::Menu)
                                 .w(px(224.))
                                 .p_1()
+                                .rounded(RADIUS_LG)
                                 .bg(colors.card)
                                 .border_1()
                                 .border_color(colors.border)
-                                .shadow_lg()
+                                .shadow(shadow_popover(colors.background.l < 0.5))
                                 .occlude()
                                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                     cx.stop_propagation();
@@ -1448,6 +1456,7 @@ impl Render for LibraryView {
                                             .id(index)
                                             .h(px(30.))
                                             .px_3()
+                                            .rounded(RADIUS_MD)
                                             .flex()
                                             .items_center()
                                             .text_sm()
