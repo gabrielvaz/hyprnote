@@ -374,7 +374,8 @@ pub fn send_now(runtime: &RuntimeHandle, session: SessionId) -> Result<Reply<Str
                 .target
                 .ok_or_else(|| failure("Choose a Notion page or database in Automations"))?;
             super::notion_direct::prepare(&target).await?;
-            super::notion_direct::deliver(&target, &export).await
+            let extras = super::notion_memos::load(&database, &id).await;
+            super::notion_direct::deliver(&target, &export, &extras).await
         }
         .await;
         record(
