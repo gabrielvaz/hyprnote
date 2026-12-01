@@ -3435,7 +3435,12 @@ async fn startup_recovery_adds_every_leftover_minute_after_a_stalled_live_transc
 async fn startup_recovery_goes_past_a_chunk_the_provider_returns_nothing_for() {
     let capture = StalledCapture::new(true).await;
     let report = capture.recover().await;
-    assert!(report.result.is_err(), "the muted minute is unrecovered");
+    // Unlocked fork: an audible minute that comes back empty twice (music, a video in a shared
+    // screen, noise) holds no speech; it is finished instead of kept for every launch.
+    assert!(
+        report.result.is_ok(),
+        "the muted minute counts as no speech"
+    );
     // Every other minute was transcribed and saved.
     let words = capture.words().await;
     let offset = capture.capture_ms - capture.started_ms;
@@ -3446,32 +3451,10 @@ async fn startup_recovery_goes_past_a_chunk_the_provider_returns_nothing_for() {
             "minute {minute} missing"
         );
     }
-    // The muted minute keeps its audio and the marker stays, so the next launch retries it.
-    let muted = format!(
-        "{}-{}-{}-{}.mp3",
-        capture.capture_ms,
-        11 * 60_000,
-        12 * 60_000,
-        11 * 60_000
-    );
-    assert_eq!(capture.leftover(), vec![muted.clone()]);
-    assert_eq!(capture.markers().await, 1);
-    // It was tried more than once (35 good minutes + 2 tries of the muted one).
-    assert_eq!(capture.requests.load(Ordering::SeqCst), 37);
-    // A retained capture's Discard keeps the chunk while no full recording holds its audio...
-    let directory = capture.chunks.parent().unwrap().to_path_buf();
-    super::recovery::discard(
-        &capture.fixture.runtime,
-        &capture.fixture.directory,
-        report.session.clone(),
-        report.transcript.clone(),
-        report.retained,
-    )
-    .await
-    .unwrap();
-    assert_eq!(capture.leftover(), vec![muted]);
+    assert!(capture.leftover().is_empty());
     assert_eq!(capture.markers().await, 0);
-    assert!(!directory.join("audio.mp3").exists());
+    // 35 good minutes + 2 answers for the muted one.
+    assert_eq!(capture.requests.load(Ordering::SeqCst), 37);
     capture.fixture.close().await;
 }
 

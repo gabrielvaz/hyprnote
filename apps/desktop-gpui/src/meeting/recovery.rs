@@ -506,6 +506,68 @@ async fn chunk_is_silent(path: PathBuf) -> bool {
     .unwrap_or(false)
 }
 
+/// Unlocked fork: how many empty answers in a row an audible chunk gets before it counts as
+/// holding no speech.
+const NO_SPEECH_ANSWERS: u32 = 2;
+
+/// The batch output's words for a chunk, placed at `offset` in the transcript, with their
+/// provider speaker hints.
+fn recovery_words(
+    output: anlg_listener2_core::BatchRunOutput,
+    chunk: &str,
+    offset: i64,
+) -> Result<(Vec<Word>, Vec<serde_json::Value>)> {
+    let mut words = Vec::new();
+    let mut hints = Vec::new();
+    let mut text_bytes = 0;
+    for channel in output.response.results.channels {
+        let Some(alternative) = channel.alternatives.into_iter().next() else {
+            continue;
+        };
+        for word in alternative.words {
+            // Unlocked fork: one badly timed word used to fail (and so retain) the whole
+            // chunk, and the next pass got the same answer; drop just that word.
+            if !word.start.is_finite()
+                || !word.end.is_finite()
+                || word.start < 0.
+                || word.end < word.start
+            {
+                tracing::warn!(
+                    chunk = %chunk,
+                    start = word.start,
+                    end = word.end,
+                    "recovery_word_invalid_timestamps_dropped"
+                );
+                continue;
+            }
+            let text = format!("{} ", word.punctuated_word.unwrap_or(word.word));
+            text_bytes += text.len();
+            if words.len() >= MAX_WORDS || text_bytes > MAX_TEXT {
+                return Err(failure(
+                    "Recovery transcript exceeds safe bounds; chunk retained.",
+                ));
+            }
+            let id = uuid::Uuid::new_v4().to_string();
+            if let Some(speaker) = word.speaker {
+                hints.push(json!({
+                    "id": format!("{id}:provider_speaker_index"), "word_id": id,
+                    "type": "provider_speaker_index",
+                    "value": json!({"channel": word.channel, "speaker_index": speaker}).to_string(),
+                }));
+            }
+            words.push(Word {
+                id,
+                text,
+                start_ms: (word.start * 1000.) as i64 + offset,
+                end_ms: (word.end * 1000.) as i64 + offset,
+                channel: word.channel,
+                extra: BTreeMap::new(),
+            });
+        }
+    }
+    Ok((words, hints))
+}
+
 /// Whether a nonempty partial chunk the recorder couldn't decode is still waiting; recovery
 /// can't transcribe it, so it isn't finished.
 async fn unreadable_partial(directory: PathBuf) -> Result<bool> {
@@ -700,70 +762,31 @@ impl Recovery {
         {
             return Err(ServiceError::Conflict);
         }
-        let output = tokio::select! {
-            _ = self.cancellation.cancelled() => return Err(ServiceError::Cancelled),
-            result = run_batch(Arc::new(BatchAdapter(self.cancellation.clone())), params) => result.map_err(failure)?,
-        };
-        self.check(generation)?;
-        let mut words = Vec::new();
-        let mut hints = Vec::new();
-        let mut text_bytes = 0;
-        for channel in output.response.results.channels {
-            let Some(alternative) = channel.alternatives.into_iter().next() else {
-                continue;
-            };
-            for word in alternative.words {
-                // Unlocked fork: one badly timed word used to fail (and so retain) the whole
-                // chunk, and the next pass got the same answer; drop just that word.
-                if !word.start.is_finite()
-                    || !word.end.is_finite()
-                    || word.start < 0.
-                    || word.end < word.start
-                {
-                    tracing::warn!(
-                        chunk = %chunk.id,
-                        start = word.start,
-                        end = word.end,
-                        "recovery_word_invalid_timestamps_dropped"
-                    );
-                    continue;
-                }
-                let text = format!("{} ", word.punctuated_word.unwrap_or(word.word));
-                text_bytes += text.len();
-                if words.len() >= MAX_WORDS || text_bytes > MAX_TEXT {
-                    return Err(failure(
-                        "Recovery transcript exceeds safe bounds; chunk retained.",
-                    ));
-                }
-                let id = uuid::Uuid::new_v4().to_string();
-                if let Some(speaker) = word.speaker {
-                    hints.push(json!({
-                        "id": format!("{id}:provider_speaker_index"), "word_id": id,
-                        "type": "provider_speaker_index",
-                        "value": json!({"channel": word.channel, "speaker_index": speaker}).to_string(),
-                    }));
-                }
-                words.push(Word {
-                    id,
-                    text,
-                    start_ms: (word.start * 1000.) as i64 + offset,
-                    end_ms: (word.end * 1000.) as i64 + offset,
-                    channel: word.channel,
-                    extra: BTreeMap::new(),
-                });
-            }
-        }
         // Unlocked fork: a silent minute (both sides muted) has no words to find; failing it
-        // kept a finished recording "incomplete" forever. Audible audio with no words still
-        // fails, and its chunk stays for a retry.
-        if words.is_empty()
-            && gaps.iter().any(|gap| gap.end > gap.start)
-            && !chunk_is_silent(path.clone()).await
-        {
-            return Err(failure(
-                "The transcription provider returned no words for a minute of audio; it is kept for a retry.",
-            ));
-        }
+        // kept a finished recording "incomplete" forever. Audible audio with no words (music or
+        // a video playing in a shared screen, background noise) is asked again once: a second
+        // empty answer means there is no speech to find, so the chunk is finished instead of
+        // being retried at every launch. The full recording keeps its audio either way.
+        let mut empty_answers = 0;
+        let (words, hints) = loop {
+            let output = tokio::select! {
+                _ = self.cancellation.cancelled() => return Err(ServiceError::Cancelled),
+                result = run_batch(Arc::new(BatchAdapter(self.cancellation.clone())), params.clone()) => result.map_err(failure)?,
+            };
+            self.check(generation)?;
+            let (words, hints) = recovery_words(output, &chunk.id, offset)?;
+            if !words.is_empty()
+                || !gaps.iter().any(|gap| gap.end > gap.start)
+                || chunk_is_silent(path.clone()).await
+            {
+                break (words, hints);
+            }
+            empty_answers += 1;
+            if empty_answers >= NO_SPEECH_ANSWERS {
+                tracing::warn!(chunk = %chunk.id, "recovery_chunk_audible_without_speech_finished");
+                break (words, hints);
+            }
+        };
         self.check(generation)?;
         store
             .repair(transcript, before, words, hints, gaps)?
