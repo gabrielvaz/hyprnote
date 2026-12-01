@@ -162,6 +162,7 @@ impl Render for QuitOverlayView {
         let closing = self.closing;
         div()
             .size_full()
+            .rounded(crate::ui::theme::RADIUS_LG)
             .bg(hsla(0., 0., 0.12, 0.88))
             .flex()
             .items_center()

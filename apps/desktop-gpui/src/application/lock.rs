@@ -474,6 +474,7 @@ pub fn screen(
                         .flex()
                         .items_center()
                         .justify_center()
+                        .rounded(crate::ui::theme::RADIUS_LG)
                         .bg(colors.muted)
                         .child(
                             svg()
@@ -517,6 +518,7 @@ pub fn screen(
                         .flex()
                         .items_center()
                         .justify_center()
+                        .rounded(crate::ui::theme::RADIUS_MD)
                         .bg(colors.primary)
                         .text_color(colors.primary_foreground)
                         .shadow_xs()

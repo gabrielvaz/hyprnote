@@ -441,6 +441,7 @@ impl FindBar {
                 |view| view.aria_toggled(crate::ui::a11y::toggled(active)),
             )
             .a11y_disabled(disabled)
+            .rounded(crate::ui::theme::RADIUS_SM)
             .p(px(2.))
             .flex_shrink_0()
             .when(active, |view| view.bg(colors.accent))
@@ -477,6 +478,7 @@ impl Render for FindBar {
                 .items_center()
                 .gap(px(6.))
                 .px_2()
+                .rounded(crate::ui::theme::RADIUS_MD)
                 .bg(colors.muted)
                 .text_xs()
         };

@@ -19,7 +19,7 @@ use crate::{
     product::{account, cloud::host::Handoff},
     ui::{
         input::{InputEvent, TextInput},
-        theme::{MEDIUM, Theme, monospace_font, system_font, theme},
+        theme::{MEDIUM, RADIUS_MD, Theme, monospace_font, system_font, theme},
     },
 };
 
@@ -294,6 +294,7 @@ impl Instruction {
             .flex()
             .items_center()
             .gap(px(6.))
+            .rounded(RADIUS_MD)
             .text_color(colors.muted_foreground)
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
@@ -327,6 +328,7 @@ impl Instruction {
             .items_center()
             .justify_center()
             .gap_2()
+            .rounded(RADIUS_MD)
             .border_1()
             .border_color(colors.border)
             .bg(colors.card)
@@ -402,6 +404,7 @@ impl Instruction {
                             .px_3()
                             .flex()
                             .items_center()
+                            .rounded(RADIUS_MD)
                             .border_1()
                             .border_color(if focused { colors.ring } else { colors.input })
                             // `bg-transparent` over the card; GPUI paints shadows under the box.
@@ -421,6 +424,7 @@ impl Instruction {
                             .flex()
                             .items_center()
                             .justify_center()
+                            .rounded(RADIUS_MD)
                             .bg(colors.primary)
                             .text_color(colors.primary_foreground)
                             .shadow_xs()

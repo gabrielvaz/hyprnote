@@ -30,8 +30,9 @@ pub fn accent_on(background: gpui::Hsla) -> gpui::Hsla {
 // - `RADIUS_LG` (12px): cards, popovers, menus, panels, toasts, boxes.
 // - `RADIUS_XL` (16px): dialogs, modals and large floating panels.
 // Things that already are pills stay `rounded_full`. A nested element uses its container's
-// radius minus the padding between them (`inner_radius`), or the container clips it with
-// `overflow_hidden`, so no square field sits in a rounded box.
+// radius minus the padding between them (`inner_radius`), so no square field sits in a
+// rounded box. GPUI's `overflow_hidden` clips to a rectangle, not to the rounded corners, so
+// a child whose fill touches the container's edge rounds its own matching corners.
 //
 // Shadows, by role, each a wide faint ambient layer plus a tight contact layer, stronger in
 // dark mode so they still read, never a hard dark edge:

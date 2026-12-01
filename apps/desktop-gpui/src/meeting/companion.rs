@@ -34,7 +34,11 @@ use super::schedule::records::{self, ScreenRecord};
 use super::widgets::dancing_bars_scaled;
 use crate::editor::AttachmentService;
 use crate::platform::windows::{Frame, FrameWindow};
-use crate::ui::{a11y::Accessible, scroll::BottomAnchor};
+use crate::ui::{
+    a11y::Accessible,
+    scroll::BottomAnchor,
+    theme::{RADIUS_LG, RADIUS_MD, RADIUS_XL},
+};
 
 /// Room around the pill and the card for their shadows. Unlocked fork: wide enough for the
 /// soft ambient shadow's blur, which a 10px room clipped into a visible box.
@@ -1047,7 +1051,7 @@ impl MeetingCompanion {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded(px(16.))
+            .rounded(RADIUS_XL)
             .bg(rgb(CARD_BG))
             .border_1()
             .border_color(gpui::white().opacity(0.1))
@@ -1128,7 +1132,7 @@ impl MeetingCompanion {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(9.))
+                            .rounded(RADIUS_MD)
                             .bg(gpui::white().opacity(0.12))
                             .hover(|style| style.bg(gpui::white().opacity(0.18)))
                             .cursor_pointer()
@@ -1239,7 +1243,7 @@ impl MeetingCompanion {
             .items_center()
             .justify_center()
             .gap(px(8.))
-            .rounded(px(10.))
+            .rounded(RADIUS_MD)
             .bg(rgb(GREEN))
             .text_color(rgb(0x14210a))
             .text_size(px(13.))
@@ -1273,7 +1277,7 @@ impl MeetingCompanion {
             .flex_col()
             .gap(px(10.))
             .p(px(12.))
-            .rounded(px(12.))
+            .rounded(RADIUS_LG)
             .bg(gpui::white().opacity(0.06))
             .child(
                 div()
@@ -1292,7 +1296,7 @@ impl MeetingCompanion {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(9.))
+                    .rounded(RADIUS_MD)
                     .bg(gpui::white().opacity(0.12))
                     .hover(|style| style.bg(gpui::white().opacity(0.18)))
                     .cursor_pointer()
@@ -1363,12 +1367,11 @@ impl MeetingCompanion {
                             .w_full()
                             .aspect_ratio(16. / 9.)
                             .overflow_hidden()
-                            .rounded(px(8.))
+                            .rounded(RADIUS_MD)
                             .bg(gpui::white().opacity(0.08))
                             .children(source.map(|path| {
                                 gpui::img(path.as_ref().clone())
                                     .size_full()
-                                    .rounded(px(8.))
                                     .object_fit(gpui::ObjectFit::Cover)
                             })),
                     )
@@ -1457,7 +1460,7 @@ impl MeetingCompanion {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(10.))
+                .rounded(RADIUS_MD)
                 .cursor_pointer()
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
@@ -1934,7 +1937,8 @@ mod tests {
 }
 
 /// Unlocked fork: a soft two-layer shadow for the pill and its card, a wide faint ambient
-/// shadow plus a tight contact shadow, that fits in the `INSET` room around them.
+/// shadow plus a tight contact shadow, that fits in the `INSET` room around them. Shaped like
+/// `crate::ui::theme::shadow_card`, a little darker because it floats over any desktop.
 fn soft_shadow() -> Vec<BoxShadow> {
     vec![
         BoxShadow {

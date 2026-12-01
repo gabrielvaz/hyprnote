@@ -5,7 +5,7 @@ use gpui::{
 
 use super::ApplicationView;
 use crate::{
-    ui::theme::{system_font, theme},
+    ui::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, is_dark, shadow_popover, system_font, theme},
     workspace::navigation::Route,
 };
 
@@ -258,6 +258,7 @@ impl ApplicationView {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .rounded(RADIUS_SM)
                     .cursor_pointer()
                     .hover(|style| style.bg(colors.accent).text_color(colors.foreground))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -281,6 +282,7 @@ impl ApplicationView {
                         .flex()
                         .items_center()
                         .justify_center()
+                        .rounded(RADIUS_MD)
                         .cursor_pointer()
                         .when(self.chrome.menu == Some(index), |view| {
                             view.bg(colors.accent).text_color(colors.foreground)
@@ -381,10 +383,11 @@ impl ApplicationView {
                             .id("application-menu-popup")
                             .w(px(224.))
                             .p_1()
+                            .rounded(RADIUS_LG)
                             .border_1()
                             .border_color(colors.border)
                             .bg(colors.card)
-                            .shadow_lg()
+                            .shadow(shadow_popover(is_dark(window)))
                             .font_family(system_font(cx))
                             .text_sm()
                             .line_height(px(20.))
@@ -426,6 +429,7 @@ impl ApplicationView {
                                     .flex()
                                     .items_center()
                                     .justify_between()
+                                    .rounded(RADIUS_MD)
                                     .cursor_pointer()
                                     .when(index == self.chrome.item, |view| view.bg(colors.accent))
                                     .on_hover(cx.listener(move |this, hovered, _, cx| {

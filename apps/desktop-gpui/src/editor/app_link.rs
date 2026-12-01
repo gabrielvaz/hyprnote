@@ -451,7 +451,7 @@ fn paint_chip(hitbox: &Hitbox, chip: &Chip, colors: Theme, window: &mut Window, 
     let bounds = hitbox.bounds;
     window.paint_quad(quad(
         bounds,
-        px(0.),
+        crate::ui::theme::RADIUS_MD,
         if hovered {
             colors.accent
         } else {
@@ -475,7 +475,7 @@ fn paint_chip(hitbox: &Hitbox, chip: &Chip, colors: Theme, window: &mut Window, 
             };
             window.paint_quad(quad(
                 square(x, 20.),
-                px(0.),
+                crate::ui::theme::RADIUS_SM,
                 fill,
                 px(2.),
                 border,

@@ -15,7 +15,11 @@ use gpui::{
 
 use super::live::{CaptureMode, LiveMeeting, LiveState};
 use super::widgets::dancing_bars;
-use crate::ui::{a11y::Accessible, scroll::BottomAnchor, theme::theme};
+use crate::ui::{
+    a11y::Accessible,
+    scroll::BottomAnchor,
+    theme::{RADIUS_LG, RADIUS_MD, theme},
+};
 
 pub const INSET: f32 = 4.;
 pub const COMPACT_HEIGHT: f32 = 38.;
@@ -375,6 +379,7 @@ impl FloatingBar {
                                     .gap(px(6.))
                                     .px(px(12.))
                                     .py(px(7.))
+                                    .rounded_full()
                                     .bg(palette.chip)
                                     .border(px(0.5))
                                     .border_color(palette.chip_stroke)
@@ -494,6 +499,7 @@ fn bubble_row(bubble: &Bubble, label: bool, palette: &Palette) -> impl IntoEleme
                 .w_full()
                 .px(px(11.))
                 .py(px(8.))
+                .rounded(RADIUS_LG)
                 .bg(if bubble.is_self {
                     palette.bubble_self
                 } else {
@@ -583,6 +589,7 @@ impl Render for FloatingBar {
             .flex()
             .items_center()
             .justify_center()
+            .rounded(RADIUS_MD)
             .bg(if self.stop_hovered {
                 Hsla::from(rgb(ACCENT)).opacity(0.18)
             } else {
@@ -646,6 +653,7 @@ impl Render for FloatingBar {
                         .justify_center()
                         .cursor_pointer()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .rounded(RADIUS_MD)
                         .hover(|style| style.bg(palette.control))
                         .child(icon(
                             if expanded {
@@ -680,6 +688,7 @@ impl Render for FloatingBar {
                     .w(width)
                     .h(bar_height)
                     .overflow_hidden()
+                    .rounded(RADIUS_LG)
                     .bg(if handle {
                         palette.envelope
                     } else {
@@ -694,6 +703,7 @@ impl Render for FloatingBar {
                             .left(px(1.))
                             .right(px(1.))
                             .bottom(px(1.))
+                            .rounded(RADIUS_LG - px(1.))
                             .border(px(0.5))
                             .border_color(palette.inner),
                     )

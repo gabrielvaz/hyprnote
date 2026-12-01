@@ -44,7 +44,7 @@ use crate::{
         input::{InputEvent, TextInput},
         scroll::BottomAnchor,
         selection::TextSelection,
-        theme::{Theme, theme},
+        theme::{RADIUS_LG, RADIUS_MD, Theme, shadow_popover, theme},
     },
     workspace::resource_list,
 };
@@ -1047,6 +1047,7 @@ fn button(
         .gap_2()
         .text_xs()
         .font_weight(crate::ui::theme::MEDIUM)
+        .rounded(RADIUS_MD)
         .cursor_pointer()
         .shadow_xs()
         .text_color(color)
@@ -1368,6 +1369,7 @@ impl TranscriptView {
                 .gap(px(6.))
                 .px_2()
                 .whitespace_nowrap()
+                .rounded(RADIUS_MD)
                 .font_weight(crate::ui::theme::MEDIUM)
         };
         let bar = div()
@@ -1378,10 +1380,11 @@ impl TranscriptView {
             .gap_2()
             .p_1()
             .pl_3()
+            .rounded(RADIUS_LG)
             .border_1()
             .border_color(colors.border)
             .bg(colors.card)
-            .shadow_lg()
+            .shadow(shadow_popover(colors.background.l < 0.5))
             .text_xs()
             .line_height(px(16.))
             .text_color(colors.foreground)
@@ -1464,6 +1467,7 @@ impl TranscriptView {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
+                    .rounded(RADIUS_MD)
                     .justify_center()
                     .child(icon("editor/XIcon.svg", colors.foreground))
                     .when(!busy, |button| {
@@ -1853,13 +1857,16 @@ impl Render for TranscriptView {
                                     .px_2()
                                     .when(editing, |view| view.cursor_pointer())
                                     .when(selected, |view| {
-                                        view.bg(colors.primary.opacity(0.1)).child(
-                                            div()
-                                                .absolute()
-                                                .inset_0()
-                                                .border_1()
-                                                .border_color(colors.primary.opacity(0.3)),
-                                        )
+                                        view.rounded(RADIUS_MD)
+                                            .bg(colors.primary.opacity(0.1))
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .inset_0()
+                                                    .rounded(RADIUS_MD)
+                                                    .border_1()
+                                                    .border_color(colors.primary.opacity(0.3)),
+                                            )
                                     })
                                     .on_mouse_down(
                                         MouseButton::Left,
@@ -2043,6 +2050,7 @@ impl TranscriptView {
                         .flex()
                         .items_center()
                         .justify_center()
+                        .rounded_full()
                         .border_1()
                         .map(|circle| {
                             if selected {
@@ -2437,6 +2445,7 @@ impl TranscriptView {
                             .a11y_disabled(disabled)
                             .h(px(30.))
                             .px_3()
+                            .rounded(RADIUS_MD)
                             .flex()
                             .items_center()
                             .text_sm()
@@ -2538,6 +2547,7 @@ impl TranscriptView {
                         .flex()
                         .flex_col()
                         .overflow_hidden()
+                        .rounded(RADIUS_MD)
                         .border_1()
                         .border_color(gpui::transparent_black())
                         .hover(move |style| {

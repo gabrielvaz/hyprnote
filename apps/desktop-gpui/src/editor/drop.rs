@@ -37,6 +37,7 @@ impl Render for SessionDrag {
             .max_w(px(240.))
             .px_3()
             .py_2()
+            .rounded(crate::ui::theme::RADIUS_MD)
             .bg(colors.accent)
             .text_sm()
             .text_color(colors.foreground)

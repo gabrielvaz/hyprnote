@@ -629,6 +629,7 @@ pub fn render_row(
                 .mr(px(inset))
                 .py(px(14.))
                 .px(px(10.5))
+                .rounded(crate::ui::theme::RADIUS_MD)
                 .bg(colors.muted)
                 ,
             // A 1px rule; the transparent glyph only keeps the atom selectable.
@@ -723,6 +724,7 @@ pub fn render_row(
                         .flex()
                         .items_center()
                         .justify_center()
+                        .rounded(crate::ui::theme::RADIUS_SM)
                         .border(px(1.5))
                         .cursor_pointer()
                         .when_else(

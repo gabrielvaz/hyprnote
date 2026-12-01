@@ -136,7 +136,7 @@ impl EditorPane {
         cx.notify();
     }
 
-    /// The fork's popovers round their rows like the other menus (`popover::ROW_RADIUS`).
+    /// The fork's popovers round their rows like the other menus (`popover::ROW`).
     pub(super) fn context_menu_view(
         &self,
         window: &Window,
@@ -165,7 +165,7 @@ impl EditorPane {
                 .gap_4()
                 .px_2()
                 .py(px(4.))
-                .rounded(px(popover::ROW_RADIUS))
+                .rounded(popover::ROW)
                 .text_sm()
                 .line_height(px(20.))
                 .when_else(

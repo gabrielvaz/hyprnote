@@ -529,6 +529,7 @@ impl Render for TextInput {
             .when(!self.inline, |view| {
                 view.px_2()
                     .py_1()
+                    .rounded(crate::ui::theme::RADIUS_MD)
                     .border_1()
                     .border_color(if self.focus.is_focused(window) {
                         colors.ring

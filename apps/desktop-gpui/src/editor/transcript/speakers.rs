@@ -18,7 +18,10 @@ use crate::{
         model::failure,
         store::{SpeakerAssignment, SpeakerScope, TranscriptStore},
     },
-    ui::{input::TextInput, theme::Theme},
+    ui::{
+        input::TextInput,
+        theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, Theme, inner_radius, shadow_popover},
+    },
     workspace::facehash,
 };
 
@@ -375,6 +378,7 @@ impl TranscriptView {
                 .py(px(6.))
                 .text_sm()
                 .line_height(px(20.))
+                .rounded(RADIUS_MD)
                 .cursor_pointer()
                 .when_else(
                     selected,
@@ -441,6 +445,7 @@ impl TranscriptView {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .rounded_full()
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.muted)
@@ -489,6 +494,7 @@ impl TranscriptView {
                     .py(px(6.))
                     .text_sm()
                     .line_height(px(20.))
+                    .rounded(RADIUS_MD)
                     .cursor_pointer()
                     .hover(move |style| style.bg(colors.accent))
                     .on_click(move |_, window, cx| search.focus(window, cx))
@@ -515,10 +521,11 @@ impl TranscriptView {
                 .w(px(320.))
                 .occlude()
                 .p(px(2.))
+                .rounded(RADIUS_LG)
                 .border_1()
                 .border_color(colors.app_floating_border)
                 .bg(colors.app_floating_chrome)
-                .shadow_lg()
+                .shadow(shadow_popover(colors.background.l < 0.5))
                 .text_color(colors.popover_foreground)
                 .font_weight(FontWeight::NORMAL)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -543,6 +550,7 @@ impl TranscriptView {
                                 .flex()
                                 .flex_col()
                                 .overflow_hidden()
+                                .rounded(inner_radius(RADIUS_LG, px(2.)))
                                 .border_1()
                                 .border_color(colors.app_floating_border)
                                 .bg(colors.app_floating_panel)
@@ -575,6 +583,7 @@ impl TranscriptView {
                                         .id("speaker-options")
                                         .max_h(px(360.))
                                         .overflow_y_scroll()
+                                        .px_1()
                                         .py_1()
                                         .pb_3()
                                         .flex()
@@ -614,6 +623,7 @@ impl TranscriptView {
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
+                                                    .rounded(RADIUS_SM)
                                                     .border_1()
                                                     .border_color(if checked {
                                                         colors.primary
@@ -644,6 +654,7 @@ impl TranscriptView {
                                 .child(
                                     div()
                                         .id("speaker-confirm")
+                                        .rounded(RADIUS_MD)
                                         .h_8()
                                         .px_3()
                                         .flex()

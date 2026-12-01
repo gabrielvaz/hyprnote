@@ -400,6 +400,7 @@ impl Render for AiPane {
                         .max_h_64()
                         .overflow_y_scroll()
                         .p_3()
+                        .rounded(crate::ui::theme::RADIUS_LG)
                         .border_1()
                         .border_color(colors.border)
                         .child("Review proposed edit")

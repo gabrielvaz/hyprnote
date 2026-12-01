@@ -16,7 +16,7 @@ use super::upload::Uploads;
 use crate::ui::a11y::Accessible;
 use crate::{
     product::account,
-    ui::theme::{Theme, monospace_font, theme},
+    ui::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, Theme, monospace_font, shadow_popover, theme},
     workspace::resource_list,
 };
 
@@ -159,6 +159,7 @@ impl PlayerView {
                                     .a11y_menu_item(label)
                                     .a11y_disabled(disabled)
                                     .h(px(30.))
+                                    .rounded(RADIUS_MD)
                                     .px_3()
                                     .flex()
                                     .items_center()
@@ -328,6 +329,7 @@ impl Render for PlayerView {
                 .flex_shrink_0()
                 .items_center()
                 .justify_center()
+                .rounded(RADIUS_SM)
                 .border_1()
                 .border_color(colors.border)
                 .bg(colors.card)
@@ -382,6 +384,7 @@ impl Render for PlayerView {
                     .flex_shrink_0()
                     .items_center()
                     .justify_center()
+                    .rounded(RADIUS_SM)
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.card)
@@ -451,15 +454,18 @@ impl Render for PlayerView {
                         .right(px(12.))
                         .bottom(px(36.))
                         .py_1()
+                        .px_1()
+                        .rounded(RADIUS_LG)
                         .border_1()
                         .border_color(colors.border)
                         .bg(colors.card)
-                        .shadow_md()
+                        .shadow(shadow_popover(crate::ui::theme::is_dark(window)))
                         .children(RATES.into_iter().enumerate().map(|(index, rate)| {
                             let current = rate == self.snapshot.rate;
                             div()
                                 .id(("rate", index))
                                 .a11y_menu_radio(format!("{rate}x"), current)
+                                .rounded(RADIUS_MD)
                                 .px_3()
                                 .py_1()
                                 .font_family(mono.clone())

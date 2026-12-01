@@ -16,7 +16,7 @@ use gpui::{
 };
 
 use crate::ui::a11y::Accessible;
-use crate::ui::theme::{MEDIUM, system_font, theme};
+use crate::ui::theme::{MEDIUM, RADIUS_LG, RADIUS_MD, is_dark, shadow_card, system_font, theme};
 
 /// `TOAST_DURATIONS` in `@anlg/ui` toast.tsx.
 const SUCCESS: Duration = Duration::from_millis(3_000);
@@ -389,6 +389,7 @@ fn button(
         .text_xs()
         .line_height(px(16.))
         .font_weight(MEDIUM)
+        .rounded(RADIUS_MD)
         .cursor_pointer()
         .a11y_button(label.clone())
         .child(label);
@@ -571,11 +572,14 @@ impl Toasts {
             })
             .relative()
             .w(if behind { width * scale } else { width })
+            // Unlocked fork: a rounded card that clips its footer and bottom bars.
+            .rounded(RADIUS_LG)
+            .overflow_hidden()
             .border_1()
             .border_color(colors.border.opacity(0.7))
             .bg(colors.popover)
             .text_color(colors.popover_foreground)
-            .shadow_md()
+            .shadow(shadow_card(is_dark(window)))
             .when(!behind, |card| card.on_click(toggle))
             .child(
                 div()

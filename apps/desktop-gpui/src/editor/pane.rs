@@ -29,7 +29,10 @@ use super::{
 use crate::ui::a11y::Accessible;
 use crate::{
     contracts::{EditorEvent, EditorInit, LaneContext},
-    ui::{caret::Caret, theme::theme},
+    ui::{
+        caret::Caret,
+        theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, shadow_popover, theme},
+    },
 };
 
 pub struct EditorPane {
@@ -1329,12 +1332,19 @@ impl EditorPane {
                 .flex()
                 .items_center()
                 .justify_center()
+                .rounded(RADIUS_SM)
                 .border_1()
                 .border_color(colors.border)
                 .bg(colors.card.opacity(0.95))
                 .shadow_sm()
                 .cursor(gpui::CursorStyle::ResizeLeftRight)
-                .child(div().h(px(32.)).w(px(4.)).bg(colors.muted_foreground))
+                .child(
+                    div()
+                        .h(px(32.))
+                        .w(px(4.))
+                        .rounded_full()
+                        .bg(colors.muted_foreground),
+                )
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -1406,6 +1416,7 @@ impl EditorPane {
                                 Some(width) => image.w(width),
                                 None => image.w_full(),
                             })
+                            .rounded(RADIUS_MD)
                             .object_fit(gpui::ObjectFit::Contain),
                     )
                     // `ring-1 ring-offset-2`: a 1px ring 2px outside the image.
@@ -1417,7 +1428,7 @@ impl EditorPane {
                                 .left(px(-3.))
                                 .right(px(-3.))
                                 .bottom(px(-3.))
-                                .rounded(px(4.))
+                                .rounded(RADIUS_MD + px(3.))
                                 .border_1()
                                 .border_color(if selected {
                                     colors.muted_foreground.opacity(0.45)
@@ -1515,6 +1526,7 @@ impl EditorPane {
                     div()
                         .id(("attachment", node.id))
                         .my_1()
+                        .rounded(RADIUS_LG)
                         .border_1()
                         .px_3()
                         .py(px(10.))
@@ -1566,6 +1578,7 @@ impl EditorPane {
             Some(Err(error)) => Some(
                 div()
                     .p_3()
+                    .rounded(RADIUS_LG)
                     .border_1()
                     .child(error.clone())
                     .child(self.attachment_remove_control(start, node.id, cx))
@@ -2322,6 +2335,7 @@ impl Render for EditorPane {
         let toolbar_position = popup_position(caret, 186., 36., false, 8.);
         self.layouts.clear();
         let colors = theme(window);
+        let dark = crate::ui::theme::is_dark(window);
         let entity = cx.entity();
         let handler = entity.clone();
         let viewport_entity = entity.clone();
@@ -2342,11 +2356,12 @@ impl Render for EditorPane {
                         .max_h(px(256.))
                         .overflow_y_scroll()
                         .p_1()
+                        .rounded(RADIUS_LG)
                         .border_1()
                         .border_color(colors.border)
                         .bg(colors.popover)
                         .text_color(colors.popover_foreground)
-                        .shadow_lg()
+                        .shadow(shadow_popover(dark))
                         .when(!items.is_empty(), |view| {
                             view.child(
                                 div()
@@ -2375,6 +2390,7 @@ impl Render for EditorPane {
                                     .flex()
                                     .items_center()
                                     .gap(px(6.))
+                                    .rounded(RADIUS_MD)
                                     .cursor_pointer()
                                     .when(index == menu.selected, |view| view.bg(colors.muted))
                                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
@@ -2429,11 +2445,12 @@ impl Render for EditorPane {
                     .max_w(px(280.))
                     .min_w(px(160.))
                     .p_1()
+                    .rounded(RADIUS_LG)
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.popover)
                     .text_color(colors.popover_foreground)
-                    .shadow_lg()
+                    .shadow(shadow_popover(dark))
                     .children(menu.results.candidates.iter().enumerate().map(
                         |(index, candidate)| {
                             let icon = match candidate.target {
@@ -2455,6 +2472,7 @@ impl Render for EditorPane {
                                 .flex()
                                 .items_center()
                                 .gap(px(6.))
+                                .rounded(RADIUS_MD)
                                 .cursor_pointer()
                                 .when(index == menu.selected, |view| view.bg(colors.muted))
                                 .hover(|view| view.bg(colors.muted))
@@ -2671,10 +2689,11 @@ impl Render for EditorPane {
                             .items_center()
                             .gap(px(2.))
                             .p_1()
+                            .rounded(RADIUS_LG)
                             .border_1()
                             .border_color(colors.border)
                             .bg(colors.popover)
-                            .shadow_lg()
+                            .shadow(shadow_popover(dark))
                             .children(
                                 [
                                     ("bold", "editor/TextBoldIcon.svg", "Bold"),
@@ -2708,6 +2727,7 @@ impl Render for EditorPane {
                                         .flex()
                                         .items_center()
                                         .justify_center()
+                                        .rounded(RADIUS_MD)
                                         .cursor_pointer()
                                         .when_else(
                                             on,
@@ -2754,6 +2774,7 @@ impl Render for EditorPane {
                         .flex()
                         .gap_2()
                         .p_2()
+                        .rounded(RADIUS_LG)
                         .border_1()
                         .border_color(colors.border)
                         .child(if input.is_empty() {
