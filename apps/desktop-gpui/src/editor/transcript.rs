@@ -6,7 +6,7 @@
 //! right-click menu, Space playback and segment selection (⌘⇧↑/↓). Outside edit mode the words
 //! are selectable text: a drag selects across segments and ⌘C or the right-click Copy copies it.
 
-mod speakers;
+pub(crate) mod speakers;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;

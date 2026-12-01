@@ -6,6 +6,7 @@ mod meeting_info;
 pub(super) mod meeting_records;
 mod memo;
 mod notion_status;
+mod participants_row;
 pub(crate) mod rename_notes;
 mod summary;
 mod versions;
@@ -65,6 +66,7 @@ use crate::{
 };
 use export_modal::{ExportEvent, ExportModal};
 use meeting_info::{MeetingInfo, MeetingInfoEvent};
+use participants_row::{ParticipantsRow, ParticipantsRowEvent};
 
 /// Shipping's `red-500`, used by the record mark and the stop square.
 const RECORD_RED: u32 = 0xef4444;
@@ -147,6 +149,8 @@ pub struct NoteView {
     always_on_top: Option<bool>,
     /// The open "Meeting info" submenu.
     meeting_info: Option<(Entity<MeetingInfo>, Subscription)>,
+    /// Unlocked fork: the participants row under the note title.
+    participants: Option<(Entity<ParticipantsRow>, Subscription)>,
     export: Option<(Entity<ExportModal>, Subscription)>,
     /// A note view tab's right-click menu, at the pointer.
     tab_menu: Option<(Point<Pixels>, TabMenu)>,
@@ -600,6 +604,7 @@ impl NoteView {
             floating_bar_enabled: true,
             always_on_top: None,
             meeting_info: None,
+            participants: None,
             export: None,
             tab_menu: None,
             pending_edits,
@@ -783,6 +788,7 @@ impl NoteView {
     fn reset_details(&mut self) {
         self.folder_open = false;
         self.meeting_info = None;
+        self.participants = None;
         self.export = None;
         self.tab_menu = None;
         self.details = Details::default();
@@ -937,6 +943,7 @@ impl NoteView {
         self.details.folder_path = session.summary.folder_path.clone();
         self.watch_details(session.summary.id.clone(), cx);
         self.watch_conflicts(session.summary.id.clone(), cx);
+        self.show_participants(session.summary.id.clone(), cx);
         let session = Arc::new(session);
         cx.emit(NoteEvent::Opened(session.clone()));
         // A note without a memo shows shipping's empty editor; its first edit creates it.
@@ -1516,6 +1523,18 @@ impl NoteView {
         }
     }
 
+    /// Unlocked fork: the participants row for `session`, opening a participant's contact.
+    fn show_participants(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        let runtime = self.runtime.clone();
+        let row = cx.new(|cx| ParticipantsRow::new(runtime, session, cx));
+        let subscription = cx.subscribe(&row, |_, _, event, cx| match event {
+            ParticipantsRowEvent::OpenContact(human) => {
+                cx.emit(NoteEvent::Open(Route::Human(human.clone())));
+            }
+        });
+        self.participants = Some((row, subscription));
+    }
+
     fn open_meeting_info(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.current.as_ref().map(|s| s.summary.id.clone()) else {
             return;
@@ -2027,9 +2046,16 @@ impl NoteView {
                     // Unlocked fork: the title starts where the memo text, the summary title
                     // and the Shared screens box do (the editor's 12px row inset).
                     .px(px(12.))
-                    .font_family(crate::ui::theme::serif_font(cx))
-                    .font_weight(gpui::FontWeight::NORMAL)
-                    .child(self.heading.clone()),
+                    .child(
+                        div()
+                            .font_family(crate::ui::theme::serif_font(cx))
+                            .font_weight(gpui::FontWeight::NORMAL)
+                            .child(self.heading.clone()),
+                    )
+                    // Unlocked fork: the meeting's participants, under the title.
+                    .when_some(self.participants.as_ref(), |column, (row, _)| {
+                        column.child(div().pt_2().child(row.clone()))
+                    }),
             )
             .into_any_element()
     }
