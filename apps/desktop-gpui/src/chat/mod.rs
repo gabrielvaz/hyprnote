@@ -1268,6 +1268,23 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Unlocked fork: a sent message's text goes back into the composer, focused, to change
+    /// and send again.
+    pub(super) fn edit_message(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composer.update(cx, |composer, cx| {
+            composer.clear(cx);
+            composer.insert_text(&text, cx);
+        });
+        let focus = gpui::Focusable::focus_handle(self.composer.read(cx), cx);
+        focus.focus(window, cx);
+        cx.notify();
+    }
+
     fn copy(&mut self, id: String, text: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.copied = Some(id.clone());

@@ -977,6 +977,7 @@ impl ChatView {
         let (id, text) = (message.id.clone(), message.text());
         let (memo_id, memo_text) = (id.clone(), text.clone());
         let press_id = id.clone();
+        let (user_copy_id, user_copy_text, edit_text) = (id.clone(), text.clone(), text.clone());
         let body = self.visible_parts(entry, style, colors, window, cx);
         div()
             .id(SharedString::from(format!("chat-message-{}", message.id)))
@@ -1030,6 +1031,46 @@ impl ChatView {
                             .gap_1()
                             .opacity(0.)
                             .group_hover(group, |style| style.opacity(1.))
+                            // Unlocked fork: the user's messages get Copy and Edit, which puts
+                            // the text back in the composer to change and send again.
+                            .when(user, |view| {
+                                view.child(
+                                    div()
+                                        .id(SharedString::from(format!("chat-copy-{}", message.id)))
+                                        .a11y_button("Copy message")
+                                        .tooltip(|_, cx| cx.new(|_| TextTip("Copy")).into())
+                                        .p_1()
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.copy(
+                                                user_copy_id.clone(),
+                                                user_copy_text.clone(),
+                                                cx,
+                                            )
+                                        }))
+                                        .child(if copied {
+                                            icon("chat/CheckIcon.svg", 14., rgb(0x22c55e).into())
+                                        } else {
+                                            icon("chat/CopyIcon.svg", 14., colors.muted_foreground)
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("chat-edit-{}", message.id)))
+                                        .a11y_button("Edit message")
+                                        .tooltip(|_, cx| cx.new(|_| TextTip("Edit")).into())
+                                        .p_1()
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.edit_message(edit_text.clone(), window, cx)
+                                        }))
+                                        .child(icon(
+                                            "chat/PencilIcon.svg",
+                                            14.,
+                                            colors.muted_foreground,
+                                        )),
+                                )
+                            })
                             .when(!user, |view| {
                                 view.child(
                                     div()
