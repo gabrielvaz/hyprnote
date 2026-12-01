@@ -1198,6 +1198,8 @@ impl LibraryView {
         (top, bottom)
     }
 
+    // Unlocked fork: the "Now" chip is a rounded pill, like the fork's other pills.
+    #[allow(clippy::disallowed_methods)]
     fn now_chip(
         &self,
         row: usize,
@@ -1209,10 +1211,10 @@ impl LibraryView {
         chip(if up { "now-up" } else { "now-down" }, colors)
             .text_color(colors.foreground)
             .font_weight(gpui::FontWeight::SEMIBOLD)
+            .rounded_full()
             .shadow_md()
             .hover(|style| style.bg(colors.accent))
             .when(up, |view| view.child(arrow("workspace/ArrowUp02Icon.svg")))
-            .child(chip_icon("workspace/Sun01Icon.svg", 13.).text_color(rgb(0xfac800)))
             .child("Now")
             .when(!up, |view| {
                 view.child(arrow("workspace/ArrowDown02Icon.svg"))

@@ -29,7 +29,7 @@ jobs:
         shell: bash
     env:
       TARGET: aarch64-apple-darwin
-      APP_VERSION: "2.0.3"
+      APP_VERSION: "2.1.0"
       BUNDLE_DIR: apps/desktop-gpui/target/packaging.noindex/aarch64-apple-darwin/release/bundle
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
