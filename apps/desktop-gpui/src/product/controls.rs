@@ -110,6 +110,55 @@ pub fn setting_row(
         )
 }
 
+/// Unlocked fork: a titled group of settings, its heading and a muted one-line summary above
+/// `body` (the Dictation page's sections).
+pub fn settings_section(
+    title: &'static str,
+    summary: Option<&'static str>,
+    body: impl IntoElement,
+    colors: &Theme,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(section_title(title))
+                .when_some(summary, |view, summary| {
+                    view.child(description(summary, colors))
+                }),
+        )
+        .child(body)
+}
+
+/// Unlocked fork: setting rows in one bordered card, split by hairlines. Every row gets the
+/// same padding and minimum height, so titles and controls line up from row to row.
+pub fn settings_card(rows: impl IntoIterator<Item = AnyElement>, colors: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .rounded(RADIUS_LG)
+        .border_1()
+        .border_color(colors.border)
+        .bg(colors.card)
+        .children(rows.into_iter().enumerate().map(|(index, row)| {
+            div()
+                .min_h(px(64.))
+                .px_4()
+                .py_3()
+                .flex()
+                .items_center()
+                .when(index > 0, |view| {
+                    view.border_t_1().border_color(colors.border)
+                })
+                .child(row)
+        }))
+}
+
 /// The indented group shipping uses for dependent settings (`ml-3 border-l-2 pl-4`).
 pub fn nested(colors: &Theme) -> Div {
     div()
