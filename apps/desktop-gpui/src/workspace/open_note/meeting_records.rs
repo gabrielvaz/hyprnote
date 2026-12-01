@@ -109,6 +109,8 @@ pub struct MeetingRecords {
     return_focus: Option<FocusHandle>,
     viewer: Option<String>,
     menu: Option<(Point<Pixels>, String)>,
+    /// Unlocked fork: the shared screen waiting for the user to confirm its deletion.
+    confirm_delete: Option<String>,
     _watch: Task<()>,
 }
 
@@ -149,6 +151,7 @@ impl MeetingRecords {
             return_focus: None,
             viewer: None,
             menu: None,
+            confirm_delete: None,
             _watch: watch,
         }
     }
@@ -249,8 +252,27 @@ impl MeetingRecords {
             ScreenAction::Open => self.open_viewer(id, window, cx),
             ScreenAction::Download => self.download(&id, cx),
             ScreenAction::Copy => self.copy_image(&id, cx),
-            ScreenAction::Delete => self.delete(id, window, cx),
+            ScreenAction::Delete => self.request_delete(id, cx),
         }
+        cx.notify();
+    }
+
+    /// Unlocked fork: deleting a shared screen always asks first.
+    fn request_delete(&mut self, id: String, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.confirm_delete = Some(id);
+        cx.notify();
+    }
+
+    fn confirm_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.confirm_delete.take() {
+            self.delete(id, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn cancel_delete(&mut self, cx: &mut Context<Self>) {
+        self.confirm_delete = None;
         cx.notify();
     }
 
@@ -630,6 +652,8 @@ impl MeetingRecords {
         let open_id = record.id.clone();
         let menu_id = record.id.clone();
         let menu_open = self.menu.as_ref().is_some_and(|(_, id)| id == &record.id);
+        let group = SharedString::from(format!("meeting-screen-group-{index}"));
+        let actions = self.hover_actions(index, record, group.clone(), colors, cx);
         div()
             .flex()
             .flex_col()
@@ -637,8 +661,10 @@ impl MeetingRecords {
             .child(
                 div()
                     .id(("meeting-screen", index))
+                    .group(group)
+                    .relative()
                     .a11y_button(format!("Open shared screen, {label}"))
-                    .aria_description("Right-click for Download, Copy image and Delete.")
+                    .aria_description("Hover or right-click for Copy image, Save and Delete.")
                     .w_full()
                     .aspect_ratio(ratio)
                     .overflow_hidden()
@@ -666,7 +692,8 @@ impl MeetingRecords {
                         gpui::img(path.as_ref().clone())
                             .size_full()
                             .object_fit(gpui::ObjectFit::Contain)
-                    })),
+                    }))
+                    .child(actions),
             )
             .child(
                 div()
@@ -963,6 +990,10 @@ impl Render for MeetingRecords {
             .menu
             .clone()
             .map(|(position, id)| self.menu_view(position, id, window, colors, cx));
+        let confirm = self
+            .confirm_delete
+            .is_some()
+            .then(|| self.confirm_view(window, colors, cx));
         let empty = gallery.is_none() && chat.is_none();
         // The memo editor's 24px bottom padding comes before shipping's sections.
         div()
@@ -974,6 +1005,135 @@ impl Render for MeetingRecords {
             .children(chat)
             .children(viewer)
             .children(menu)
+            .children(confirm)
+    }
+}
+
+impl MeetingRecords {
+    /// Unlocked fork: "Delete this shared screen?" over everything, viewer included.
+    fn confirm_view(
+        &self,
+        window: &Window,
+        colors: Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        use crate::workspace::resource_list::{dialog_button, glass_dialog};
+        let title = "Delete this shared screen?";
+        let detail = "It is removed from the note. You can undo this for a few seconds.";
+        gpui::deferred(
+            gpui::anchored()
+                .position(gpui::point(px(0.), px(0.)))
+                .child(
+                    div()
+                        .id("meeting-screen-confirm")
+                        .w(window.viewport_size().width)
+                        .h(window.viewport_size().height)
+                        .occlude()
+                        .bg(gpui::rgba(0x00000066))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            glass_dialog(colors)
+                                .a11y_dialog(title)
+                                .on_mouse_down_out(
+                                    cx.listener(|this, _, _, cx| this.cancel_delete(cx)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .gap_2()
+                                        .text_center()
+                                        .text_size(px(13.))
+                                        .child(
+                                            div()
+                                                .line_height(px(20.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(title),
+                                        )
+                                        .child(div().w_full().line_height(px(17.7)).child(detail)),
+                                )
+                                .child(
+                                    div()
+                                        .grid()
+                                        .grid_cols(2)
+                                        .gap_2()
+                                        .child(
+                                            dialog_button("dialog-cancel", "Cancel", false, colors)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.cancel_delete(cx)
+                                                })),
+                                        )
+                                        .child(
+                                            dialog_button("dialog-confirm", "Delete", true, colors)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.confirm_delete(window, cx)
+                                                })),
+                                        ),
+                                ),
+                        ),
+                ),
+        )
+        .with_priority(4)
+    }
+
+    /// Unlocked fork: Copy, Save and Delete in the thumbnail's top-right corner on hover.
+    #[allow(clippy::disallowed_methods)]
+    fn hover_actions(
+        &self,
+        index: usize,
+        record: &ScreenRecord,
+        group: SharedString,
+        colors: Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let available = self.source(&record.id).is_some();
+        let actions = [
+            (ScreenAction::Copy, "Copy image"),
+            (ScreenAction::Download, "Save"),
+            (ScreenAction::Delete, "Delete"),
+        ];
+        div()
+            .absolute()
+            .top(px(6.))
+            .right(px(6.))
+            .flex()
+            .gap_1()
+            .opacity(0.)
+            .group_hover(group, |style| style.opacity(1.))
+            .children(
+                actions
+                    .into_iter()
+                    .filter(|(action, _)| available || *action == ScreenAction::Delete)
+                    .map(|(action, label)| {
+                        let id = record.id.clone();
+                        div()
+                            .id(SharedString::from(format!(
+                                "meeting-screen-{index}-{}",
+                                action.label()
+                            )))
+                            .a11y_button(label)
+                            .size(px(28.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(colors.border.opacity(0.7))
+                            .bg(colors.card.opacity(0.94))
+                            .shadow_sm()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(colors.accent))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.choose(action, id.clone(), window, cx);
+                            }))
+                            .child(icon(action.icon(), 14., colors.foreground))
+                    }),
+            )
     }
 }
 
