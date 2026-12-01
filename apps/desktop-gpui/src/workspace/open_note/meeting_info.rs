@@ -159,11 +159,47 @@ impl Event {
     }
 }
 
+/// One `session_participants` row: its mapping id, the contact (empty for a bare name) and
+/// the shown name.
 #[derive(Clone, Debug, PartialEq)]
-struct Participant {
-    id: Arc<str>,
-    human: Arc<str>,
-    name: Arc<str>,
+pub(super) struct Participant {
+    pub(super) id: Arc<str>,
+    pub(super) human: Arc<str>,
+    pub(super) name: Arc<str>,
+    pub(super) email: Arc<str>,
+}
+
+/// Unlocked fork: the note's participants as a JSON array, for `sessions s`. Shared by this
+/// panel and the participants row under the note title, so both list the same people.
+pub(super) const PARTICIPANTS_SQL: &str = "(SELECT json_group_array(json_object('id', p.id,
+       'human_id', p.human_id, 'source', p.source, 'name', p.name, 'email', p.email))
+    FROM (SELECT participant.id, participant.human_id, participant.source,
+            COALESCE(NULLIF(human.name, ''), participant.display_name) AS name,
+            COALESCE(NULLIF(human.email, ''), participant.email) AS email
+          FROM session_participants AS participant
+          LEFT JOIN humans AS human
+            ON human.id = participant.human_id AND human.deleted_at IS NULL
+          WHERE participant.session_id = s.id AND participant.deleted_at IS NULL
+          ORDER BY name, email, participant.id) p)";
+
+/// The listed participants of a `PARTICIPANTS_SQL` value; excluded calendar attendees stay
+/// hidden.
+pub(super) fn parse_participants(value: &Value) -> Vec<Participant> {
+    let rows: Vec<Value> = value
+        .as_str()
+        .and_then(|json| serde_json::from_str(json).ok())
+        .unwrap_or_default();
+    rows.iter()
+        .filter(|row| row["source"] != "excluded")
+        .filter_map(|row| {
+            Some(Participant {
+                id: row["id"].as_str()?.into(),
+                human: row["human_id"].as_str().unwrap_or_default().into(),
+                name: row["name"].as_str().unwrap_or_default().trim().into(),
+                email: row["email"].as_str().unwrap_or_default().trim().into(),
+            })
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -303,19 +339,10 @@ impl MeetingInfo {
 
     fn watch(&mut self, cx: &mut Context<Self>) {
         let reply = self.runtime.watch_query(
-            "SELECT s.created_at, s.event_json,
-               (SELECT json_group_array(json_object('id', p.id, 'human_id', p.human_id,
-                   'source', p.source, 'name', p.name))
-                FROM (SELECT participant.id, participant.human_id, participant.source,
-                        COALESCE(NULLIF(human.name, ''), participant.display_name) AS name,
-                        COALESCE(NULLIF(human.email, ''), participant.email) AS email
-                      FROM session_participants AS participant
-                      LEFT JOIN humans AS human
-                        ON human.id = participant.human_id AND human.deleted_at IS NULL
-                      WHERE participant.session_id = s.id AND participant.deleted_at IS NULL
-                      ORDER BY name, email, participant.id) p) AS participants
-             FROM sessions s WHERE s.id = ? AND s.deleted_at IS NULL"
-                .into(),
+            format!(
+                "SELECT s.created_at, s.event_json, {PARTICIPANTS_SQL} AS participants
+                 FROM sessions s WHERE s.id = ? AND s.deleted_at IS NULL"
+            ),
             vec![json!(self.session)],
         );
         self._watch = Some(cx.spawn(async move |this, cx| {
@@ -354,21 +381,7 @@ impl MeetingInfo {
         }
         self.created_at = created.into();
         self.event = row["event_json"].as_str().and_then(Event::parse);
-        let rows: Vec<Value> = row["participants"]
-            .as_str()
-            .and_then(|json| serde_json::from_str(json).ok())
-            .unwrap_or_default();
-        self.participants = rows
-            .iter()
-            .filter(|row| row["source"] != "excluded")
-            .filter_map(|row| {
-                Some(Participant {
-                    id: row["id"].as_str()?.into(),
-                    human: row["human_id"].as_str().unwrap_or_default().into(),
-                    name: row["name"].as_str().unwrap_or_default().trim().into(),
-                })
-            })
-            .collect();
+        self.participants = parse_participants(&row["participants"]);
         let added: Vec<Arc<str>> = self.participants.iter().map(|p| p.human.clone()).collect();
         self.pending.retain(|pending| {
             pending
@@ -1316,7 +1329,7 @@ fn icon(path: &'static str, size: f32, color: Hsla) -> gpui::Svg {
 }
 
 /// Shipping's `addSessionParticipant`, creating the contact first for an `Add "…"` row.
-fn add_participant(
+pub(super) fn add_participant(
     runtime: &RuntimeHandle,
     session: SessionId,
     human: Option<Arc<str>>,
@@ -1379,7 +1392,7 @@ fn add_participant(
 
 /// Shipping's chip removal: drops the person's speaker assignments in this note's
 /// transcripts, then removes (or, for calendar attendees, excludes) the participant.
-fn remove_participant(
+pub(super) fn remove_participant(
     runtime: &RuntimeHandle,
     session: SessionId,
     mapping: Arc<str>,

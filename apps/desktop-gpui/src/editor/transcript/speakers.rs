@@ -84,11 +84,31 @@ impl Target {
     }
 }
 
+// Unlocked fork: the person list, its grouping and the picker's look are shared with the
+// note's participants row (`workspace/open_note/participants_row.rs`).
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Person {
-    id: String,
-    name: String,
-    email: String,
+pub(crate) struct Person {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) email: String,
+}
+
+/// Every contact the picker offers, by name.
+pub(crate) const CONTACTS_SQL: &str = "SELECT id, name, email FROM humans WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE, id LIMIT 500";
+
+/// People from `id`, `name` and `email` rows; a person without a name shows the email.
+pub(crate) fn people(rows: Vec<Value>) -> Vec<Person> {
+    rows.into_iter()
+        .filter_map(|row| {
+            let name = row["name"].as_str().unwrap_or_default().trim().to_owned();
+            let email = row["email"].as_str().unwrap_or_default().trim().to_owned();
+            (!name.is_empty() || !email.is_empty()).then(|| Person {
+                id: row["id"].as_str().unwrap_or_default().to_owned(),
+                name: if name.is_empty() { email.clone() } else { name },
+                email,
+            })
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -113,7 +133,7 @@ pub(super) struct SpeakerPicker {
 /// Shipping's `buildSpeakerParticipantGroups` and `buildCreateSpeakerParticipantOption`:
 /// participants first, then other people, both filtered by name or email; a new name can be
 /// added when nobody matches it exactly.
-fn groups(
+pub(crate) fn groups(
     participants: &[Person],
     contacts: &[Person],
     query: &str,
@@ -171,6 +191,203 @@ fn channel(key: &SegmentKey) -> i32 {
     }
 }
 
+/// A group's small muted title ("PARTICIPANTS", "PEOPLE").
+pub(crate) fn group_header(title: &'static str, colors: Theme) -> gpui::Div {
+    div()
+        .px_3()
+        .pt_2()
+        .pb_1()
+        .text_size(px(11.))
+        .line_height(px(16.5))
+        .font_weight(crate::ui::theme::MEDIUM)
+        .text_color(colors.muted_foreground)
+        .child(title)
+}
+
+/// One person's row: avatar, name and email. `highlighted` paints the accent background
+/// (the chosen row); otherwise it shows on hover. Callers add the click and any trailing mark.
+pub(crate) fn option_row(
+    id: SharedString,
+    highlighted: bool,
+    avatar: AnyElement,
+    name: String,
+    email: String,
+    colors: Theme,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .py(px(6.))
+        .text_sm()
+        .line_height(px(20.))
+        .rounded(RADIUS_MD)
+        .cursor_pointer()
+        .when_else(
+            highlighted,
+            |row| row.bg(colors.accent).text_color(colors.accent_foreground),
+            move |row| row.hover(move |style| style.bg(colors.accent)),
+        )
+        .child(avatar)
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(crate::ui::theme::MEDIUM)
+                        .child(name),
+                )
+                .when(!email.is_empty(), |view| {
+                    view.child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .line_height(px(16.))
+                            .text_color(colors.muted_foreground)
+                            .child(email),
+                    )
+                }),
+        )
+}
+
+/// The `Add "…"` row's avatar: a plus in a muted circle.
+pub(crate) fn new_person_avatar(colors: Theme) -> AnyElement {
+    div()
+        .size_7()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_1()
+        .border_color(colors.border)
+        .bg(colors.muted)
+        .child(
+            svg()
+                .path("editor/PlusIcon.svg")
+                .size(px(14.))
+                .text_color(colors.muted_foreground),
+        )
+        .into_any_element()
+}
+
+/// Shown when no person matches the search (or there are no people at all).
+pub(crate) fn empty_row(query: &str, colors: Theme) -> AnyElement {
+    div()
+        .px_3()
+        .py_2()
+        .text_xs()
+        .text_color(colors.muted_foreground)
+        .child(if query.trim().is_empty() {
+            "No people"
+        } else {
+            "No matching people"
+        })
+        .into_any_element()
+}
+
+/// The empty search's last row ("Create new speaker"), which moves focus to the search.
+pub(crate) fn create_row(
+    id: &'static str,
+    label: &'static str,
+    search: gpui::FocusHandle,
+    colors: Theme,
+) -> AnyElement {
+    div()
+        .id(id)
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .py(px(6.))
+        .text_sm()
+        .line_height(px(20.))
+        .rounded(RADIUS_MD)
+        .cursor_pointer()
+        .hover(move |style| style.bg(colors.accent))
+        .on_click(move |_, window, cx| search.focus(window, cx))
+        .child(
+            svg()
+                .path("editor/PlusIcon.svg")
+                .size_4()
+                .text_color(colors.foreground),
+        )
+        .child(label)
+        .into_any_element()
+}
+
+/// The picker's 320px floating chrome. Callers add the dismiss and key handlers.
+pub(crate) fn picker_surface(id: &'static str, colors: Theme) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .w(px(320.))
+        .occlude()
+        .p(px(2.))
+        .rounded(RADIUS_LG)
+        .border_1()
+        .border_color(colors.app_floating_border)
+        .bg(colors.app_floating_chrome)
+        .shadow(shadow_popover(colors.background.l < 0.5))
+        .text_color(colors.popover_foreground)
+        .font_weight(FontWeight::NORMAL)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// The picker's inner panel: the search field over the scrolling option rows.
+pub(crate) fn picker_panel(
+    search: &Entity<TextInput>,
+    options_id: &'static str,
+    rows: Vec<AnyElement>,
+    colors: Theme,
+) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .rounded(inner_radius(RADIUS_LG, px(2.)))
+        .border_1()
+        .border_color(colors.app_floating_border)
+        .bg(colors.app_floating_panel)
+        .child(
+            div().border_b_1().border_color(colors.border).py_1().child(
+                div()
+                    .h_8()
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        svg()
+                            .path("editor/Search01Icon.svg")
+                            .size_4()
+                            .flex_shrink_0()
+                            .text_color(colors.muted_foreground),
+                    )
+                    .child(div().flex_1().min_w_0().text_sm().child(search.clone())),
+            ),
+        )
+        .child(
+            div()
+                .id(options_id)
+                .max_h(px(360.))
+                .overflow_y_scroll()
+                .px_1()
+                .py_1()
+                .pb_3()
+                .flex()
+                .flex_col()
+                .children(rows),
+        )
+}
+
 impl TranscriptView {
     pub(super) fn open_picker(
         &mut self,
@@ -221,30 +438,14 @@ impl TranscriptView {
         });
         let session = self.session.clone();
         let reply = self.runtime.read(CancellationToken::new(), move |services| async move {
-            let people = |rows: Vec<Value>| -> Vec<Person> {
-                rows.into_iter()
-                    .filter_map(|row| {
-                        let name = row["name"].as_str().unwrap_or_default().trim().to_owned();
-                        let email = row["email"].as_str().unwrap_or_default().trim().to_owned();
-                        (!name.is_empty() || !email.is_empty()).then(|| Person {
-                            id: row["id"].as_str().unwrap_or_default().to_owned(),
-                            name: if name.is_empty() { email.clone() } else { name },
-                            email,
-                        })
-                    })
-                    .collect()
-            };
-            let participants = services.executor.execute(
+                let participants = services.executor.execute(
                 "SELECT p.human_id AS id, COALESCE(NULLIF(h.name, ''), p.display_name) AS name, COALESCE(NULLIF(h.email, ''), p.email) AS email
                  FROM session_participants p LEFT JOIN humans h ON h.id = p.human_id AND h.deleted_at IS NULL
                  WHERE p.session_id = ? AND p.deleted_at IS NULL AND p.human_id <> '' AND p.source <> 'excluded'
                  ORDER BY p.created_at, p.id LIMIT 500".into(),
                 vec![json!(session)],
             ).await.map_err(failure)?;
-            let contacts = services.executor.execute(
-                "SELECT id, name, email FROM humans WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE, id LIMIT 500".into(),
-                vec![],
-            ).await.map_err(failure)?;
+            let contacts = services.executor.execute(CONTACTS_SQL.into(), vec![]).await.map_err(failure)?;
             Ok((people(participants), people(contacts)))
         });
         cx.spawn(async move |this, cx| {
@@ -336,6 +537,32 @@ impl TranscriptView {
         cx.notify();
     }
 
+    /// One choosable person (or `Add "…"`): clicking picks it for Confirm.
+    #[allow(clippy::too_many_arguments)]
+    fn speaker_option(
+        &self,
+        id: SharedString,
+        choice: Choice,
+        avatar: AnyElement,
+        name: String,
+        email: String,
+        colors: Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let selected = self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.selected.as_ref() == Some(&choice));
+        option_row(id, selected, avatar, name, email, colors)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(picker) = &mut this.picker {
+                    picker.selected = Some(choice.clone());
+                }
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
     /// The picker panel, shown to the right of the segment's speaker label.
     pub(super) fn speaker_picker(
         &self,
@@ -349,115 +576,35 @@ impl TranscriptView {
             .as_ref()
             .map(|(participants, contacts)| groups(participants, contacts, &query))
             .unwrap_or_default();
-        let header = |title: &'static str| {
-            div()
-                .px_3()
-                .pt_2()
-                .pb_1()
-                .text_size(px(11.))
-                .line_height(px(16.5))
-                .font_weight(crate::ui::theme::MEDIUM)
-                .text_color(colors.muted_foreground)
-                .child(title)
-        };
-        let option = |id: SharedString,
-                      choice: Choice,
-                      avatar: AnyElement,
-                      name: String,
-                      email: String,
-                      cx: &mut Context<Self>| {
-            let selected = picker.selected.as_ref() == Some(&choice);
-            div()
-                .id(id)
-                .w_full()
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .py(px(6.))
-                .text_sm()
-                .line_height(px(20.))
-                .rounded(RADIUS_MD)
-                .cursor_pointer()
-                .when_else(
-                    selected,
-                    |row| row.bg(colors.accent).text_color(colors.accent_foreground),
-                    move |row| row.hover(move |style| style.bg(colors.accent)),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(picker) = &mut this.picker {
-                        picker.selected = Some(choice.clone());
-                    }
-                    cx.notify();
-                }))
-                .child(avatar)
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .child(
-                            div()
-                                .truncate()
-                                .font_weight(crate::ui::theme::MEDIUM)
-                                .child(name),
-                        )
-                        .when(!email.is_empty(), |view| {
-                            view.child(
-                                div()
-                                    .truncate()
-                                    .text_xs()
-                                    .line_height(px(16.))
-                                    .text_color(colors.muted_foreground)
-                                    .child(email),
-                            )
-                        }),
-                )
-                .into_any_element()
-        };
         let mut rows: Vec<AnyElement> = Vec::new();
         for (title, people) in [("PARTICIPANTS", &participants), ("PEOPLE", &others)] {
             if people.is_empty() {
                 continue;
             }
-            rows.push(header(title).into_any_element());
+            rows.push(group_header(title, colors).into_any_element());
             for person in people.iter() {
-                rows.push(option(
+                rows.push(self.speaker_option(
                     format!("speaker-{}", person.id).into(),
                     Choice::Person(person.id.clone()),
                     facehash(&person.name, 28.).into_any_element(),
                     person.name.clone(),
                     person.email.clone(),
+                    colors,
                     cx,
                 ));
             }
         }
         if let Some(name) = &create {
             if others.is_empty() {
-                rows.push(header("PEOPLE").into_any_element());
+                rows.push(group_header("PEOPLE", colors).into_any_element());
             }
-            rows.push(option(
+            rows.push(self.speaker_option(
                 "speaker-new".into(),
                 Choice::New(name.clone()),
-                div()
-                    .size_7()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.muted)
-                    .child(
-                        svg()
-                            .path("editor/PlusIcon.svg")
-                            .size(px(14.))
-                            .text_color(colors.muted_foreground),
-                    )
-                    .into_any_element(),
+                new_person_avatar(colors),
                 format!("Add \"{name}\""),
                 String::new(),
+                colors,
                 cx,
             ));
         }
@@ -466,47 +613,15 @@ impl TranscriptView {
             && others.is_empty()
             && picker.people.is_some()
         {
-            rows.push(
-                div()
-                    .px_3()
-                    .py_2()
-                    .text_xs()
-                    .text_color(colors.muted_foreground)
-                    .child(if query.trim().is_empty() {
-                        "No people"
-                    } else {
-                        "No matching people"
-                    })
-                    .into_any_element(),
-            );
+            rows.push(empty_row(&query, colors));
         }
         if query.trim().is_empty() {
-            let search = picker.search.focus_handle(cx);
-            rows.push(
-                div()
-                    .id("speaker-create")
-                    .w_full()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py(px(6.))
-                    .text_sm()
-                    .line_height(px(20.))
-                    .rounded(RADIUS_MD)
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(colors.accent))
-                    .on_click(move |_, window, cx| search.focus(window, cx))
-                    .child(
-                        svg()
-                            .path("editor/PlusIcon.svg")
-                            .size_4()
-                            .text_color(colors.foreground),
-                    )
-                    .child("Create new speaker")
-                    .into_any_element(),
-            );
+            rows.push(create_row(
+                "speaker-create",
+                "Create new speaker",
+                picker.search.focus_handle(cx),
+                colors,
+            ));
         }
         let scope = picker.segment.is_some()
             && picker
@@ -515,20 +630,8 @@ impl TranscriptView {
                 .is_some_and(|target| target.key.speaker_index.is_some());
         let can_confirm = picker.selected.is_some() && !picker.assigning;
         Some(
-            div()
-                .id("speaker-picker")
+            picker_surface("speaker-picker", colors)
                 .when(picker.segment.is_some(), |view| view.ml_2())
-                .w(px(320.))
-                .occlude()
-                .p(px(2.))
-                .rounded(RADIUS_LG)
-                .border_1()
-                .border_color(colors.app_floating_border)
-                .bg(colors.app_floating_chrome)
-                .shadow(shadow_popover(colors.background.l < 0.5))
-                .text_color(colors.popover_foreground)
-                .font_weight(FontWeight::NORMAL)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.picker = None;
                     cx.notify();
@@ -545,52 +648,12 @@ impl TranscriptView {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .overflow_hidden()
-                                .rounded(inner_radius(RADIUS_LG, px(2.)))
-                                .border_1()
-                                .border_color(colors.app_floating_border)
-                                .bg(colors.app_floating_panel)
-                                .child(
-                                    div().border_b_1().border_color(colors.border).py_1().child(
-                                        div()
-                                            .h_8()
-                                            .px_3()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                svg()
-                                                    .path("editor/Search01Icon.svg")
-                                                    .size_4()
-                                                    .flex_shrink_0()
-                                                    .text_color(colors.muted_foreground),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .text_sm()
-                                                    .child(picker.search.clone()),
-                                            ),
-                                    ),
-                                )
-                                .child(
-                                    div()
-                                        .id("speaker-options")
-                                        .max_h(px(360.))
-                                        .overflow_y_scroll()
-                                        .px_1()
-                                        .py_1()
-                                        .pb_3()
-                                        .flex()
-                                        .flex_col()
-                                        .children(rows),
-                                ),
-                        )
+                        .child(picker_panel(
+                            &picker.search,
+                            "speaker-options",
+                            rows,
+                            colors,
+                        ))
                         .child(
                             div()
                                 .flex()
