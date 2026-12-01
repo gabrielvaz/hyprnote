@@ -26,7 +26,7 @@ use crate::{
     product::{account, cloud::ShareCommand, services::Scope},
     ui::{
         input::{InputEvent, TextInput},
-        theme::{Theme, theme},
+        theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, Theme, theme},
     },
     workspace::contacts::avatar::facehash,
 };
@@ -571,6 +571,9 @@ pub(super) fn icon(path: &'static str, size: f32, color: Hsla) -> gpui::Svg {
         .text_color(color)
 }
 
+/// The inner panel's corners inside `floating`'s 2px chrome and 1px border.
+const PANEL_RADIUS: gpui::Pixels = gpui::px(9.);
+
 /// `PopoverContent variant="app"` wrapping an `AppFloatingPanel`.
 pub(super) fn floating(width: f32, colors: Theme, window: &Window) -> (Div, Div) {
     let max = (f32::from(window.viewport_size().height) - 74.).min(530.);
@@ -578,10 +581,13 @@ pub(super) fn floating(width: f32, colors: Theme, window: &Window) -> (Div, Div)
         div()
             .w(px(width))
             .p(px(2.))
+            .rounded(RADIUS_LG)
             .border_1()
             .border_color(colors.app_floating_border)
             .bg(colors.app_floating_chrome)
-            .shadow_lg()
+            .shadow(crate::ui::theme::shadow_popover(crate::ui::theme::is_dark(
+                window,
+            )))
             .overflow_hidden(),
         div()
             .relative()
@@ -589,6 +595,7 @@ pub(super) fn floating(width: f32, colors: Theme, window: &Window) -> (Div, Div)
             .flex()
             .flex_col()
             .overflow_hidden()
+            .rounded(PANEL_RADIUS)
             .border_1()
             .border_color(colors.app_floating_border)
             .bg(colors.app_floating_panel),
@@ -614,6 +621,7 @@ pub(super) fn button(
         .text_xs()
         .line_height(px(16.))
         .font_weight(crate::ui::theme::MEDIUM)
+        .rounded(RADIUS_MD)
         .map(|button| {
             if primary {
                 button
@@ -660,6 +668,7 @@ fn person_row(
         .flex()
         .items_center()
         .gap_2()
+        .rounded(RADIUS_MD)
         .when(hover, |row| row.hover(|s| s.bg(colors.accent.opacity(0.5))))
         .child(facehash(label, 24.))
         .child(
@@ -698,21 +707,22 @@ fn status(text: impl Into<SharedString>, colors: Theme) -> Div {
         .child(text.into())
 }
 
-/// A select's floating list (`SelectContent`): 18px corners, 4px padding.
+/// A select's floating list (`SelectContent`): `RADIUS_LG` corners, 4px padding.
 pub(super) fn select_list(width: f32, colors: Theme) -> Div {
     div()
         .min_w(px(width.max(128.)))
         .p_1()
         .flex()
         .flex_col()
+        .rounded(RADIUS_LG)
         .border_1()
         .border_color(colors.border)
         .bg(colors.popover)
         .text_color(colors.popover_foreground)
-        .shadow_md()
+        .shadow(crate::ui::theme::shadow_popover(colors.background.l < 0.5))
 }
 
-/// A `SelectItem`: 14px corners, the check at the right for the selected value.
+/// A `SelectItem`: `RADIUS_MD` corners, the check at the right for the selected value.
 pub(super) fn select_item(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
@@ -735,6 +745,7 @@ pub(super) fn select_item(
         .items_center()
         .text_sm()
         .line_height(px(20.))
+        .rounded(crate::ui::popover::ROW)
         .when_some(color, |item, color| item.text_color(color))
         .when_else(
             enabled,
@@ -812,12 +823,14 @@ impl SharePopover {
             div()
                 .w(px(440.))
                 .p(px(2.))
+                .rounded(RADIUS_LG)
                 .border_1()
                 .border_color(colors.app_floating_border)
                 .bg(colors.app_floating_chrome)
-                .shadow_lg()
+                .shadow(crate::ui::theme::shadow_popover(colors.background.l < 0.5))
                 .overflow_hidden(),
             div()
+                .rounded(PANEL_RADIUS)
                 .border_1()
                 .border_color(colors.app_floating_border)
                 .bg(colors.app_floating_panel),
@@ -836,6 +849,7 @@ impl SharePopover {
                         .flex()
                         .items_center()
                         .justify_center()
+                        .rounded_full()
                         .bg(colors.accent)
                         .child(icon(
                             "sharing/UsersIcon.svg",
@@ -1012,6 +1026,7 @@ impl SharePopover {
         div()
             .px(px(10.))
             .py_2()
+            .rounded(RADIUS_MD)
             .flex()
             .items_center()
             .justify_between()
@@ -1145,6 +1160,7 @@ impl SharePopover {
                     .px_3()
                     .flex()
                     .items_center()
+                    .rounded(RADIUS_MD)
                     .border_1()
                     .border_color(colors.input)
                     // GPUI paints shadows under the box, so it needs the panel's own fill.
@@ -1212,6 +1228,7 @@ impl SharePopover {
             .p_1()
             .flex()
             .flex_col()
+            .rounded(RADIUS_LG)
             .gap(px(2.))
             .border_1()
             .border_color(colors.border)
@@ -1233,6 +1250,7 @@ impl SharePopover {
                     .py_1()
                     .flex()
                     .items_center()
+                    .rounded(RADIUS_MD)
                     .gap_2()
                     .cursor_pointer()
                     .hover(|s| s.bg(colors.accent))
@@ -1304,6 +1322,7 @@ impl SharePopover {
                         .flex_shrink_0()
                         .flex()
                         .items_center()
+                        .rounded(RADIUS_SM)
                         .justify_center()
                         .when(!disabled, |b| {
                             b.cursor_pointer()
@@ -1378,6 +1397,7 @@ impl SharePopover {
                                 .flex()
                                 .items_center()
                                 .text_xs()
+                                .rounded(RADIUS_MD)
                                 .font_weight(crate::ui::theme::MEDIUM)
                                 .cursor_pointer()
                                 .hover(|s| s.bg(colors.accent))
@@ -1737,6 +1757,7 @@ impl SharePopover {
                             .h(px(28.))
                             .flex()
                             .items_center()
+                            .rounded(RADIUS_MD)
                             .overflow_hidden()
                             .bg(colors.background)
                             .shadow_xs()
@@ -1747,6 +1768,9 @@ impl SharePopover {
                                     .a11y_disabled(!copy_enabled)
                                     .h_full()
                                     .px(px(10.))
+                                    // GPUI clips to rectangles: the segments round the
+                                    // button's outer corners themselves.
+                                    .rounded_l(RADIUS_MD)
                                     .flex()
                                     .items_center()
                                     .gap_2()
@@ -1781,6 +1805,7 @@ impl SharePopover {
                                     .id("share-more-options")
                                     .a11y_button("More options")
                                     .group("share-more-options")
+                                    .rounded_r(RADIUS_MD)
                                     .h_full()
                                     .w(px(24.))
                                     .flex()
@@ -1806,6 +1831,7 @@ impl SharePopover {
                                 div()
                                     .absolute()
                                     .inset_0()
+                                    .rounded(RADIUS_MD)
                                     .border_1()
                                     .border_color(colors.input),
                             ),
@@ -1893,6 +1919,7 @@ impl SharePopover {
                 .gap_2()
                 .text_sm()
                 .line_height(px(20.))
+                .rounded(crate::ui::popover::ROW)
                 .cursor_pointer()
                 .hover(|s| s.bg(colors.accent))
                 .child(glyph)
@@ -1901,15 +1928,17 @@ impl SharePopover {
         div()
             .min_w(px(128.))
             .p(px(2.))
+            .rounded(RADIUS_LG)
             .border_1()
             .border_color(colors.app_floating_border)
             .bg(colors.app_floating_chrome)
-            .shadow_lg()
+            .shadow(crate::ui::theme::shadow_popover(colors.background.l < 0.5))
             .child(
                 div()
                     .p(px(6.))
                     .flex()
                     .flex_col()
+                    .rounded(PANEL_RADIUS)
                     .border_1()
                     .border_color(colors.app_floating_border)
                     .bg(colors.app_floating_panel)
@@ -1953,6 +1982,7 @@ impl SharePopover {
         div()
             .px(px(10.))
             .py_2()
+            .rounded(RADIUS_MD)
             .border_1()
             .border_color(base.opacity(0.35))
             .bg(base.opacity(0.1))

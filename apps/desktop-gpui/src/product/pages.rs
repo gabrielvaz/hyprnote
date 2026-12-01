@@ -7,7 +7,7 @@ use gpui::{
 };
 use serde_json::json;
 
-use crate::ui::theme::{Theme, theme};
+use crate::ui::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, Theme, theme};
 
 use super::{
     controls::{self, setting_row},
@@ -249,6 +249,7 @@ impl PreferencesView {
                 .px_3()
                 .flex()
                 .items_center()
+                .rounded(RADIUS_MD)
                 .border_1()
                 .border_color(colors.input)
                 .text_sm()
@@ -277,6 +278,7 @@ impl PreferencesView {
             .flex_wrap()
             .items_center()
             .gap(px(6.))
+            .rounded(RADIUS_MD)
             .border_1()
             .border_color(colors.border)
             .bg(colors.card)
@@ -301,6 +303,7 @@ impl PreferencesView {
                     .flex()
                     .items_center()
                     .gap_1()
+                    .rounded(RADIUS_SM)
                     .bg(colors.muted)
                     .text_xs()
                     .child(locale::language_name(code))
@@ -358,12 +361,14 @@ impl PreferencesView {
                     .mt_1()
                     .max_h(px(240.))
                     .overflow_y_scroll()
+                    .p_1()
                     .flex()
                     .flex_col()
+                    .rounded(RADIUS_LG)
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.card)
-                    .shadow_md()
+                    .shadow(crate::ui::theme::shadow_popover(controls::dark(colors)))
                     .occlude()
                     .when(matches.is_empty(), |view| {
                         view.child(
@@ -393,6 +398,7 @@ impl PreferencesView {
                             .text_sm()
                             .font_weight(crate::ui::theme::MEDIUM)
                             .truncate()
+                            .rounded(crate::ui::popover::ROW)
                             .cursor_pointer()
                             .when(self.spoken_index == Some(index), |view| view.bg(hover))
                             .hover(move |style| style.bg(hover))
@@ -497,6 +503,7 @@ impl PreferencesView {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .rounded(RADIUS_MD)
                     .cursor_pointer()
                     .hover(move |style| style.bg(hover))
                     .on_click(move |_, _, cx| cx.open_with_system(&row_path))
@@ -588,6 +595,7 @@ impl PreferencesView {
                             .flex()
                             .items_center()
                             .gap_2()
+                            .rounded(RADIUS_MD)
                             .cursor_pointer()
                             .hover(move |style| style.bg(hover))
                             .on_click(move |_, _, cx| {
@@ -701,6 +709,7 @@ impl PreferencesView {
                                     .flex_1()
                                     .min_w_0()
                                     .overflow_hidden()
+                                    .rounded(RADIUS_LG)
                                     .border_1()
                                     .border_color(if selected {
                                         colors.foreground.opacity(0.5)
@@ -750,6 +759,7 @@ impl PreferencesView {
                                                         .flex()
                                                         .items_center()
                                                         .justify_center()
+                                                        .rounded_full()
                                                         .bg(colors.foreground)
                                                         .child(controls::icon(
                                                             "product/CheckIcon.svg",
@@ -876,6 +886,7 @@ impl PreferencesView {
                                             .left(px(11.))
                                             .w(px(56.))
                                             .h(px(16.))
+                                            .rounded_full()
                                             .shadow(vec![gpui::BoxShadow {
                                                 color: sky(0x38bdf8, 0x7dd3fc, 0.6),
                                                 offset: gpui::point(px(0.), px(0.)),
@@ -891,6 +902,7 @@ impl PreferencesView {
                                             .left(px(23.))
                                             .w(px(32.))
                                             .h(px(6.))
+                                            .rounded_full()
                                             .shadow(vec![gpui::BoxShadow {
                                                 color: sky(0x7dd3fc, 0xbae6fd, 0.9),
                                                 offset: gpui::point(px(0.), px(0.)),
@@ -929,6 +941,7 @@ impl PreferencesView {
                                             .flex()
                                             .items_center()
                                             .justify_center()
+                                            .rounded_full()
                                             .border_1()
                                             .border_color(colors.border)
                                             .bg(colors.background)
@@ -1269,6 +1282,7 @@ impl PreferencesView {
                     .gap_1()
                     .px_2()
                     .py(px(2.))
+                    .rounded(RADIUS_SM)
                     .border_1()
                     .border_color(gpui::transparent_black())
                     .bg(if default { colors.accent } else { colors.muted })
@@ -1312,6 +1326,7 @@ impl PreferencesView {
             .flex_wrap()
             .items_center()
             .gap_2()
+            .rounded(RADIUS_MD)
             .border_1()
             .border_color(colors.border)
             .cursor_text()
@@ -1339,14 +1354,16 @@ impl PreferencesView {
             let empty = apps.is_empty();
             div()
                 .p(px(2.))
+                .rounded(RADIUS_LG)
                 .border_1()
                 .border_color(colors.app_floating_border)
                 .bg(colors.app_floating_chrome)
                 .text_color(colors.popover_foreground)
-                .shadow_lg()
+                .shadow(crate::ui::theme::shadow_popover(controls::dark(colors)))
                 .occlude()
                 .child(
                     div()
+                        .rounded(crate::ui::theme::inner_radius(RADIUS_LG, px(3.)))
                         .border_1()
                         .border_color(colors.app_floating_border)
                         .bg(colors.app_floating_panel)
@@ -1400,6 +1417,7 @@ impl PreferencesView {
                                             .items_center()
                                             .gap_2()
                                             .text_sm()
+                                            .rounded(crate::ui::popover::ROW)
                                             .cursor_pointer()
                                             .hover(move |style| style.bg(hover))
                                             .child(
@@ -1896,6 +1914,7 @@ impl PreferencesView {
                                     .min_h(px(64.))
                                     .px_3()
                                     .py_2()
+                                    .rounded(RADIUS_MD)
                                     .border_1()
                                     .border_color(colors.input)
                                     .shadow_xs()
@@ -1928,6 +1947,7 @@ impl PreferencesView {
         let cancel = status.clone();
         div()
             .p_4()
+            .rounded(RADIUS_LG)
             .border_1()
             .border_color(colors.border)
             .text_sm()
@@ -1989,6 +2009,7 @@ impl PreferencesView {
                 .child(
                     div()
                         .p_4()
+                        .rounded(RADIUS_LG)
                         .border_1()
                         .border_color(colors.border)
                         .text_sm()
@@ -2038,6 +2059,7 @@ impl PreferencesView {
                             .flex()
                             .items_center()
                             .gap_2()
+                            .rounded(RADIUS_MD)
                             .border_1()
                             .border_color(colors.border)
                             .bg(colors.card)
@@ -2058,6 +2080,7 @@ impl PreferencesView {
                                     .flex()
                                     .items_center()
                                     .gap_1()
+                                    .rounded(RADIUS_SM)
                                     .bg(colors.foreground)
                                     .text_color(colors.background)
                                     .text_sm()
@@ -2080,6 +2103,7 @@ impl PreferencesView {
                                 .flex_col()
                                 .items_center()
                                 .justify_center()
+                                .rounded(RADIUS_LG)
                                 .border_1()
                                 .border_color(colors.border)
                                 .bg(colors.card)
@@ -2100,6 +2124,7 @@ impl PreferencesView {
                         view.child(
                             div()
                                 .overflow_hidden()
+                                .rounded(RADIUS_LG)
                                 .border_1()
                                 .border_color(colors.border)
                                 .bg(colors.card)
@@ -2311,7 +2336,7 @@ fn clip_below_diagonal(polygon: &[(f32, f32)], width: f32, height: f32) -> Vec<(
 
 fn preview_canvas(bg: Hsla, sidebar: Hsla, heading: Hsla, line: Hsla) -> Div {
     let bar = |width: gpui::DefiniteLength, height: f32, color: Hsla| {
-        div().w(width).h(px(height)).bg(color)
+        div().w(width).h(px(height)).rounded(px(2.)).bg(color)
     };
     div()
         .absolute()
@@ -2319,22 +2344,25 @@ fn preview_canvas(bg: Hsla, sidebar: Hsla, heading: Hsla, line: Hsla) -> Div {
         .p_3()
         .flex()
         .flex_col()
+        // Unlocked fork: GPUI clips children to rectangles, so the preview rounds its own top
+        // corners inside the card's border.
+        .rounded_t(crate::ui::theme::inner_radius(RADIUS_LG, px(1.)))
         .bg(bg)
         .child(
             div()
                 .mb_3()
                 .flex()
                 .gap_1()
-                .child(div().size(px(6.)).bg(gpui::rgb(0xf87171)))
-                .child(div().size(px(6.)).bg(gpui::rgb(0xfbbf24)))
-                .child(div().size(px(6.)).bg(gpui::rgb(0x4ade80))),
+                .child(div().size(px(6.)).rounded_full().bg(gpui::rgb(0xf87171)))
+                .child(div().size(px(6.)).rounded_full().bg(gpui::rgb(0xfbbf24)))
+                .child(div().size(px(6.)).rounded_full().bg(gpui::rgb(0x4ade80))),
         )
         .child(
             div()
                 .flex_1()
                 .flex()
                 .gap_3()
-                .child(div().w(gpui::relative(0.25)).bg(sidebar))
+                .child(div().w(gpui::relative(0.25)).rounded(px(3.)).bg(sidebar))
                 .child(
                     div()
                         .flex_1()

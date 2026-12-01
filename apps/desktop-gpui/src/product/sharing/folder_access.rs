@@ -307,7 +307,7 @@ impl Render for FolderAccess {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .border_1()
+                            .rounded(crate::ui::theme::RADIUS_MD).border_1()
                             .border_color(colors.input)
                             .bg(colors.card)
                             .shadow_xs()
@@ -405,6 +405,7 @@ impl FolderAccess {
                 .text_sm()
                 .line_height(px(20.))
                 .font_weight(crate::ui::theme::MEDIUM)
+                .rounded(crate::ui::theme::RADIUS_MD)
                 .shadow_xs()
                 .map(|b| {
                     if primary {
@@ -438,11 +439,11 @@ impl FolderAccess {
                             .flex()
                             .flex_col()
                             .gap_4()
-                            .border_1()
+                            .rounded(crate::ui::theme::RADIUS_XL).border_1()
                             .border_color(colors.border)
                             .bg(colors.background)
                             .text_color(colors.foreground)
-                            .shadow_lg()
+                            .shadow(crate::ui::theme::shadow_dialog(colors.background.l < 0.5))
                             .child(
                                 div()
                                     .flex()

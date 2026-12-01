@@ -552,6 +552,7 @@ fn button(
         .line_height(px(16.))
         .font_weight(MEDIUM)
         .whitespace_nowrap()
+        .rounded(crate::ui::theme::RADIUS_MD)
         .map(|button| match variant {
             Variant::Primary => button
                 .bg(primary)
@@ -607,6 +608,7 @@ fn code(text: impl Into<SharedString>, colors: &Theme, cx: &gpui::App) -> Div {
         .overflow_hidden()
         .px(px(6.))
         .py(px(2.))
+        .rounded(crate::ui::theme::RADIUS_SM)
         .bg(colors.muted)
         .font_family(monospace_font(cx))
         .text_xs()
@@ -634,6 +636,7 @@ fn input_box(input: Entity<TextInput>, max_width: f32, colors: &Theme) -> Div {
         .px_3()
         .flex()
         .items_center()
+        .rounded(crate::ui::theme::RADIUS_MD)
         .border_1()
         .border_color(colors.input)
         .text_sm()
@@ -865,6 +868,7 @@ impl DevelopersView {
                 .gap_2()
                 .text_sm()
                 .line_height(px(20.))
+                .rounded(crate::ui::popover::ROW)
                 .when(!enabled, |item| item.opacity(0.5))
                 .when(enabled, |item| item.hover(move |style| style.bg(accent)))
         };
@@ -873,15 +877,20 @@ impl DevelopersView {
             .mt_1()
             .w(px(208.))
             .p(px(2.))
+            .rounded(crate::ui::theme::RADIUS_LG)
             .border_1()
             .border_color(colors.app_floating_border)
             .bg(colors.app_floating_chrome)
             .text_color(colors.popover_foreground)
-            .shadow_lg()
+            .shadow(crate::ui::theme::shadow_popover(dark))
             .occlude()
             .child(
                 div()
                     .p(px(6.))
+                    .rounded(crate::ui::theme::inner_radius(
+                        crate::ui::theme::RADIUS_LG,
+                        px(3.),
+                    ))
                     .border_1()
                     .border_color(colors.app_floating_border)
                     .bg(colors.app_floating_panel)
@@ -1086,6 +1095,7 @@ impl DevelopersView {
         div()
             .mt_3()
             .p_3()
+            .rounded(crate::ui::theme::RADIUS_LG)
             .border_1()
             .border_color(colors.border)
             .bg(colors.muted.opacity(0.3))

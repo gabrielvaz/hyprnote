@@ -1273,6 +1273,7 @@ pub(super) fn button(
         .items_center()
         .justify_center()
         .gap_2()
+        .rounded(crate::ui::theme::RADIUS_MD)
         .font_weight(MEDIUM)
         .text_color(foreground)
         .when(small, |view| view.h(px(28.)).px_2().text_xs())
@@ -1309,6 +1310,7 @@ pub(super) fn field(input: &Entity<TextInput>, colors: &Theme) -> Div {
         .px_3()
         .flex()
         .items_center()
+        .rounded(crate::ui::theme::RADIUS_MD)
         .border_1()
         .border_color(colors.input)
         .bg(colors.card)
@@ -1410,6 +1412,7 @@ fn logo_mark(logo: Option<&str>, size: f32, colors: &Theme) -> Div {
         .flex()
         .items_center()
         .justify_center()
+        .rounded(crate::ui::theme::RADIUS_MD)
         .bg(colors.primary.opacity(0.1))
         .child(controls::icon(
             "product/Building03Icon.svg",
@@ -1440,6 +1443,7 @@ fn menu_item(
         .gap_2()
         .text_sm()
         .text_color(color)
+        .rounded(crate::ui::popover::ROW)
         .cursor_pointer()
         .hover(|style| style.bg(colors.accent))
         .when_some(icon, |view, icon| {
@@ -1449,11 +1453,12 @@ fn menu_item(
 }
 
 fn skeleton(colors: &Theme) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .children((0..3).map(|_| div().h(px(44.)).bg(colors.muted)))
+    div().flex().flex_col().gap_2().children((0..3).map(|_| {
+        div()
+            .h(px(44.))
+            .rounded(crate::ui::theme::RADIUS_MD)
+            .bg(colors.muted)
+    }))
 }
 
 // ---- Rendering ----------------------------------------------------------------------------
@@ -1580,6 +1585,7 @@ impl TeamsView {
                     .pl(px(6.))
                     .text_sm()
                     .line_height(px(20.))
+                    .rounded(crate::ui::theme::RADIUS_MD)
                     .cursor_pointer()
                     .when(selected, |view| {
                         view.bg(colors.muted)
@@ -1609,6 +1615,7 @@ impl TeamsView {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .rounded(crate::ui::theme::RADIUS_MD)
                     .cursor_pointer()
                     .when(self.creating, |view| view.bg(colors.muted))
                     .when(!self.creating, |view| {
@@ -1747,13 +1754,13 @@ impl TeamsView {
                 .flex()
                 .flex_col()
                 .gap_3()
-                .border_1()
+                .rounded(crate::ui::theme::RADIUS_LG).border_1()
                 .border_color(colors.border)
                 .p_4()
                 .child(
                     div()
                         .child(if pending {
-                            div().h(px(20.)).w(px(80.)).bg(colors.muted)
+                            div().h(px(20.)).w(px(80.)).rounded(crate::ui::theme::RADIUS_SM).bg(colors.muted)
                         } else {
                             div()
                                 .text_sm()
@@ -1878,6 +1885,8 @@ impl TeamsView {
                     .id("workspace-logo")
                     .group("workspace-logo")
                     .relative()
+                    .rounded(crate::ui::theme::RADIUS_MD)
+                    .overflow_hidden()
                     .cursor_pointer()
                     .child(mark)
                     .child(
@@ -1917,6 +1926,7 @@ impl TeamsView {
                         .flex()
                         .items_center()
                         .justify_center()
+                        .rounded_full()
                         .border_1()
                         .border_color(colors.border)
                         .bg(colors.background)
@@ -2030,7 +2040,7 @@ impl TeamsView {
                 .flex_wrap()
                 .items_center()
                 .gap_3()
-                .border_1()
+                .rounded(crate::ui::theme::RADIUS_LG).border_1()
                 .border_color(colors.border)
                 .p_3()
                 .text_sm()
@@ -2148,6 +2158,11 @@ impl TeamsView {
             || panel.busy == Some(Busy::Transfer);
         let mut rows = vec![
             row([head("Name"), head("Email"), head("Permissions"), cell()])
+                // GPUI clips to rectangles: the header rounds its own top corners.
+                .rounded_t(crate::ui::theme::inner_radius(
+                    crate::ui::theme::RADIUS_LG,
+                    px(1.),
+                ))
                 .bg(colors.muted.opacity(0.4))
                 .text_color(colors.muted_foreground)
                 .border_b_1()
@@ -2360,6 +2375,7 @@ impl TeamsView {
         let count = rows.len();
         div()
             .overflow_hidden()
+            .rounded(crate::ui::theme::RADIUS_LG)
             .border_1()
             .border_color(border)
             .children(rows.into_iter().enumerate().map(|(index, row)| {
@@ -2492,6 +2508,7 @@ impl TeamsView {
     fn dots(&self, id: SharedString, enabled: bool, colors: &Theme) -> Stateful<Div> {
         div()
             .id(id)
+            .rounded(crate::ui::theme::RADIUS_MD)
             .size(px(32.))
             .flex()
             .items_center()
@@ -2714,6 +2731,7 @@ impl TeamsView {
                         .flex()
                         .items_center()
                         .overflow_hidden()
+                        .rounded(crate::ui::theme::RADIUS_MD)
                         .border_1()
                         .border_color(colors.input)
                         .bg(colors.card)
@@ -2733,6 +2751,10 @@ impl TeamsView {
                                 .items_center()
                                 .border_l_1()
                                 .border_color(colors.input)
+                                .rounded_r(crate::ui::theme::inner_radius(
+                                    crate::ui::theme::RADIUS_MD,
+                                    px(1.),
+                                ))
                                 .bg(colors.muted)
                                 .text_xs()
                                 .text_color(colors.muted_foreground)

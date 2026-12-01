@@ -74,6 +74,8 @@ fn button(id: impl Into<ElementId>) -> Stateful<Div> {
         .text_size(px(14.))
         .line_height(px(20.))
         .font_weight(crate::ui::theme::MEDIUM)
+        // Unlocked fork: `OnboardingButton` is a pill, as in shipping.
+        .rounded_full()
         .cursor_pointer()
 }
 
@@ -99,6 +101,7 @@ fn secondary_button(id: impl Into<ElementId>, colors: &Theme) -> Stateful<Div> {
         .flex_none()
         .px_6()
         .py_2()
+        .rounded_full()
         .border_1()
         .border_color(colors.border.opacity(0.6))
         .bg(card.opacity(0.55))
@@ -171,6 +174,7 @@ fn offer_card(
         .py_4()
         .pr_6()
         .pl_5()
+        .rounded(crate::ui::theme::RADIUS_LG)
         .border_1()
         .border_color(Hsla::from(rgb(AMBER_900)).opacity(0.1))
         // `bg-white/75` over the page, made opaque: GPUI paints box shadows under translucent
@@ -397,6 +401,7 @@ impl OnboardingView {
                 .gap_3()
                 .px_3()
                 .py(px(10.))
+                .rounded(crate::ui::theme::RADIUS_LG)
                 .border_1()
                 .map(|block| {
                     if authorized {
@@ -421,6 +426,7 @@ impl OnboardingView {
                         .flex()
                         .items_center()
                         .justify_center()
+                        .rounded(crate::ui::theme::RADIUS_SM)
                         .when(!authorized, |icon| {
                             icon.bg(colors.primary_foreground.opacity(0.1))
                         })
@@ -765,6 +771,7 @@ impl OnboardingView {
             .flex_col()
             .gap_3()
             .p_4()
+            .rounded(crate::ui::theme::RADIUS_LG)
             .border_1()
             .border_color(colors.border);
         for provider in Provider::visible() {
@@ -805,6 +812,7 @@ impl OnboardingView {
                                     .flex()
                                     .items_center()
                                     .justify_center()
+                                    .rounded(crate::ui::theme::RADIUS_SM)
                                     .border_1()
                                     .border_color(color)
                                     .when(row.enabled, |check| {
@@ -899,6 +907,7 @@ impl OnboardingView {
             .flex_none()
             .flex()
             .overflow_hidden()
+            .rounded(crate::ui::theme::RADIUS_MD)
             .bg(group_bg)
             .when(!signed_in, |group| {
                 group.border_1().border_color(colors.input)
@@ -913,6 +922,8 @@ impl OnboardingView {
                     })
                     .group("import-connect")
                     .relative()
+                    // GPUI clips to rectangles: the segments round the group's outer corners.
+                    .rounded_l(px(7.))
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -981,6 +992,7 @@ impl OnboardingView {
                 div()
                     .id("onboarding-import-files")
                     .a11y_button("More import options")
+                    .rounded_r(px(7.))
                     .w(px(24.))
                     .h_full()
                     .flex_none()
@@ -1019,6 +1031,7 @@ impl OnboardingView {
                     .px_2()
                     .py(px(6.))
                     .text_size(px(14.))
+                    .rounded(crate::ui::theme::RADIUS_MD)
                     .line_height(px(20.))
                     .cursor_pointer()
                     .hover(|style| style.bg(colors.accent))
@@ -1042,6 +1055,8 @@ impl OnboardingView {
             .gap_4()
             .child(
                 div()
+                    .rounded(crate::ui::theme::RADIUS_LG)
+                    .overflow_hidden()
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.card)
@@ -1374,6 +1389,7 @@ impl Render for OnboardingView {
                         div()
                             .id("onboarding-mute")
                             .a11y_button(if self.state.muted { "Unmute" } else { "Mute" })
+                            .rounded(crate::ui::theme::RADIUS_SM)
                             .p(px(6.))
                             .cursor_pointer()
                             .hover(|style| style.bg(colors.accent))

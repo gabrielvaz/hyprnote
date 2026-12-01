@@ -329,6 +329,7 @@ impl Render for ServiceView {
                 div()
                     .id(SharedString::from(row.id.clone()))
                     .p_3()
+                    .rounded(crate::ui::theme::RADIUS_LG)
                     .border_1()
                     .border_color(colors.border)
                     .child(div().child(row.title.to_string()))
@@ -364,6 +365,7 @@ impl Render for ServiceView {
                         .a11y_disabled(busy || reason.is_some())
                         .px_3()
                         .py_2()
+                        .rounded(crate::ui::theme::RADIUS_MD)
                         .bg(colors.accent)
                         .child(label)
                         .when_some(reason.clone(), |view, reason| {
@@ -414,6 +416,7 @@ impl Render for ServiceView {
             view = view.child(
                 div()
                     .p_4()
+                    .rounded(crate::ui::theme::RADIUS_LG)
                     .border_1()
                     .border_color(colors.destructive)
                     .child(

@@ -812,7 +812,7 @@ impl Render for CrmView {
                 }
                 view.child(
                     div()
-                        .border_1()
+                        .rounded(crate::ui::theme::RADIUS_LG).border_1()
                         .border_color(colors.border)
                         .bg(colors.card)
                         .overflow_hidden()

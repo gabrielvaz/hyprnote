@@ -21,6 +21,7 @@ use super::{
     provider_catalog::{self, ProviderInfo},
 };
 use crate::ui::a11y::Accessible;
+use crate::ui::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM};
 
 impl gpui::Global for ProviderServices {}
 
@@ -1066,7 +1067,7 @@ impl ProviderView {
         let id = info.id;
         div()
             .id(SharedString::from(format!("provider-card-{id}")))
-            .border_2()
+            .rounded(RADIUS_LG).overflow_hidden().border_2()
             .border_color(colors.border)
             .when(!ready, |view| view.border_dashed())
             .bg(colors.muted)
@@ -1101,7 +1102,7 @@ impl ProviderView {
                         view.child(
                             div()
                                 .px_2()
-                                .border_1()
+                                .rounded(RADIUS_SM).border_1()
                                 .border_color(colors.border)
                                 .text_xs()
                                 .text_color(colors.muted_foreground)
@@ -1405,6 +1406,7 @@ fn pill(colors: &Theme) -> Div {
         .flex()
         .items_center()
         .gap_2()
+        .rounded(RADIUS_MD)
         .border_1()
         .border_color(colors.input)
         .bg(colors.card)
@@ -1554,7 +1556,7 @@ impl Render for ProviderView {
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .border_1()
+                                    .rounded(RADIUS_MD).border_1()
                                     .border_color(colors.border)
                                     .bg(colors.accent.opacity(0.5))
                                     .text_sm()

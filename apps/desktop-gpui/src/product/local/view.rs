@@ -306,6 +306,7 @@ impl LocalSettingsView {
                             .flex_shrink_0()
                             .flex()
                             .items_center()
+                            .rounded(crate::ui::theme::RADIUS_MD)
                             .justify_center()
                             .when(!granted, |view| {
                                 view.bg(colors.primary)
@@ -486,6 +487,7 @@ impl Render for LocalSettingsView {
                                     .a11y_radio(format.to_uppercase(), selected)
                                     .px_3()
                                     .py_2()
+                                    .rounded(crate::ui::theme::RADIUS_MD)
                                     .border_1()
                                     .border_color(colors.border)
                                     .when(selected, |v| v.bg(colors.accent))
@@ -554,6 +556,7 @@ impl Render for LocalSettingsView {
                                 .a11y_disabled(!enabled)
                                 .px_3()
                                 .py_2()
+                                .rounded(crate::ui::theme::RADIUS_MD)
                                 .bg(colors.accent)
                                 .text_sm()
                                 .child(operation.label.to_string())
@@ -570,6 +573,7 @@ impl Render for LocalSettingsView {
             view = view.child(
                 div()
                     .p_4()
+                    .rounded(crate::ui::theme::RADIUS_LG)
                     .border_1()
                     .border_color(colors.border)
                     .flex()

@@ -453,6 +453,7 @@ pub(crate) fn provider_icon(name: &str, logo: Option<&'static str>, colors: &The
                     .flex()
                     .items_center()
                     .justify_center()
+                    .rounded(crate::ui::theme::RADIUS_MD)
                     .bg(colors.muted)
                     .text_color(colors.muted_foreground)
                     .text_xs()
@@ -461,6 +462,9 @@ pub(crate) fn provider_icon(name: &str, logo: Option<&'static str>, colors: &The
             ),
         })
 }
+
+/// A connect group segment's outer corners, inside the group's 1px border.
+const GROUP_INNER_RADIUS: gpui::Pixels = gpui::px(7.);
 
 /// `ConnectButtonGroup`: a fixed `w-40` pair of small buttons, primary-filled or outlined,
 /// with a sliding highlight while `busy`.
@@ -478,6 +482,7 @@ pub(crate) fn connect_group(
         .flex_none()
         .flex()
         .overflow_hidden()
+        .rounded(crate::ui::theme::RADIUS_MD)
         .map(|group| {
             if primary {
                 group.bg(colors.primary)
@@ -520,6 +525,9 @@ pub(crate) fn group_button(
         .gap_2()
         .text_xs()
         .font_weight(MEDIUM)
+        // Unlocked fork: GPUI clips to rectangles, so the group's first segment rounds its own
+        // left corners; `group_caret`, the last one, rounds its right ones instead.
+        .rounded_l(GROUP_INNER_RADIUS)
         .map(|button| {
             if primary {
                 button.text_color(colors.primary_foreground)
@@ -546,6 +554,8 @@ pub(crate) fn group_caret(
         colors.foreground
     };
     group_button(id, primary, enabled, colors)
+        .rounded_l(px(0.))
+        .rounded_r(GROUP_INNER_RADIUS)
         .w(px(24.))
         .flex_none()
         .when(enabled, |button| button.cursor_pointer())
@@ -583,6 +593,7 @@ pub(crate) fn menu_entry(
         .py(px(6.))
         .text_sm()
         .line_height(px(20.))
+        .rounded(crate::ui::popover::ROW)
         .when(!enabled, |item| item.opacity(0.5))
         .when(enabled, |item| {
             item.cursor_pointer().hover(move |style| style.bg(hover))
@@ -647,6 +658,7 @@ impl ImportsView {
                 .items_center()
                 .justify_center()
                 .gap_2()
+                .rounded(crate::ui::theme::RADIUS_MD)
                 .border_1()
                 .border_color(colors.input)
                 .bg(colors.background)
@@ -1017,6 +1029,7 @@ impl Render for ImportsView {
                     .items_center()
                     .gap_2()
                     .text_xs()
+                    .rounded(crate::ui::theme::RADIUS_MD)
                     .font_weight(MEDIUM)
                     .cursor_pointer()
                     .hover(move |style| style.bg(ghost_hover))
@@ -1065,6 +1078,7 @@ impl Render for ImportsView {
             .when(settled, |view| {
                 view.child(
                     div()
+                        .rounded(crate::ui::theme::RADIUS_LG)
                         .border_1()
                         .border_color(colors.border)
                         .bg(colors.card)

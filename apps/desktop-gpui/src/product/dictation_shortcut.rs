@@ -319,6 +319,7 @@ impl PreferencesView {
                     .flex()
                     .items_center()
                     .gap_1()
+                    .rounded(crate::ui::theme::RADIUS_MD)
                     .border_1()
                     .border_color(if listening {
                         colors.primary
@@ -345,6 +346,7 @@ impl PreferencesView {
                             div()
                                 .px(px(6.))
                                 .py(px(1.))
+                                .rounded(crate::ui::theme::RADIUS_SM)
                                 .border_1()
                                 .border_color(colors.border)
                                 .bg(colors.muted)
@@ -367,6 +369,7 @@ impl PreferencesView {
                 div()
                     .id(SharedString::from(id))
                     .a11y_button("Remove shortcut")
+                    .rounded(crate::ui::theme::RADIUS_MD)
                     .size(px(28.))
                     .flex()
                     .items_center()
@@ -581,6 +584,8 @@ impl PreferencesView {
                 div()
                     .flex()
                     .flex_col()
+                    .rounded(crate::ui::theme::RADIUS_LG)
+                    .overflow_hidden()
                     .border_1()
                     .border_color(colors.border)
                     .child(row(

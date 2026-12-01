@@ -308,6 +308,7 @@ fn button(
         .justify_center()
         .text_xs()
         .font_weight(crate::ui::theme::MEDIUM)
+        .rounded(crate::ui::theme::RADIUS_MD)
         .cursor_pointer()
         .child(label);
     if primary {
@@ -335,6 +336,8 @@ fn button(
 fn icon(started: bool) -> impl IntoElement {
     div()
         .size(px(56.))
+        // Unlocked fork: the app icon's own corner, so its shadow follows the squircle.
+        .rounded(crate::ui::theme::RADIUS_LG)
         .overflow_hidden()
         .shadow(vec![gpui::BoxShadow {
             color: if started {
@@ -535,11 +538,12 @@ impl Render for TrialDialogs {
                                 .flex()
                                 .flex_col()
                                 .gap_4()
+                                .rounded(crate::ui::theme::RADIUS_XL)
                                 .border_1()
                                 .border_color(colors.border.opacity(0.45))
                                 .bg(colors.card)
                                 .text_color(colors.foreground)
-                                .shadow_xl()
+                                .shadow(crate::ui::theme::shadow_dialog(colors.background.l < 0.5))
                                 .on_click(|_, _, cx| cx.stop_propagation())
                                 .child(
                                     div()

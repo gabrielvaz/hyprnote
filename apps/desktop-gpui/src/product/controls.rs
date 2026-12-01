@@ -11,10 +11,16 @@ use gpui::{
 };
 
 use crate::ui::a11y::Accessible;
-use crate::ui::theme::Theme;
+use crate::ui::theme::{RADIUS_LG, RADIUS_MD, Theme};
 
 /// Width of the fixed control column in a setting row (`w-48`).
 pub const CONTROL_WIDTH: f32 = 192.;
+
+/// Whether `colors` is the dark palette, for the shadow tokens (`crate::ui::theme::is_dark`
+/// when a window is not at hand).
+pub fn dark(colors: &Theme) -> bool {
+    colors.background.l < 0.5
+}
 
 type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -134,6 +140,8 @@ pub fn switch(
         .flex_shrink_0()
         .flex()
         .items_center()
+        // Unlocked fork: the switch is a pill with a round knob.
+        .rounded_full()
         .border_2()
         .border_color(if checked {
             colors.primary
@@ -146,11 +154,17 @@ pub fn switch(
             colors.muted
         })
         .when(checked, |view| view.pl(px(20.)))
-        .child(div().size(px(20.)).shadow_lg().bg(if checked {
-            colors.primary_foreground
-        } else {
-            colors.background
-        }))
+        .child(
+            div()
+                .size(px(20.))
+                .rounded_full()
+                .shadow_lg()
+                .bg(if checked {
+                    colors.primary_foreground
+                } else {
+                    colors.background
+                }),
+        )
         .when(!enabled, |view| view.opacity(0.5))
         .when(enabled, |view| view.cursor_pointer().on_click(on_click))
 }
@@ -174,6 +188,7 @@ pub fn outline_button(
         .items_center()
         .justify_center()
         .gap_2()
+        .rounded(RADIUS_MD)
         .border_1()
         .border_color(colors.input)
         .bg(colors.background)
@@ -222,6 +237,7 @@ pub fn select_trigger(
         .items_center()
         .justify_between()
         .gap_2()
+        .rounded(RADIUS_MD)
         .border_1()
         .border_color(colors.input)
         .bg(colors.card)
@@ -409,11 +425,12 @@ pub fn menu_panel(colors: &Theme) -> Stateful<Div> {
         .p_1()
         .flex()
         .flex_col()
+        .rounded(RADIUS_LG)
         .border_1()
         .border_color(colors.border)
         .bg(colors.popover)
         .text_color(colors.popover_foreground)
-        .shadow_md()
+        .shadow(crate::ui::theme::shadow_popover(dark(colors)))
         .occlude()
 }
 
@@ -438,6 +455,7 @@ pub fn select_item(
         .items_center()
         .gap_2()
         .text_sm()
+        .rounded(crate::ui::popover::ROW)
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
         .when(selected, |view| {
@@ -496,6 +514,7 @@ pub fn command_item(
         .items_center()
         .gap_2()
         .text_sm()
+        .rounded(crate::ui::popover::ROW)
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
         .child(div().flex_1().min_w_0().truncate().child(label))

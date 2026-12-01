@@ -902,6 +902,7 @@ impl SyncView {
             .unwrap_or_default();
         div()
             .overflow_hidden()
+            .rounded(crate::ui::theme::RADIUS_LG)
             .border_1()
             .border_color(border)
             .child(
@@ -914,6 +915,16 @@ impl SyncView {
                     .items_center()
                     .justify_between()
                     .gap_4()
+                    .map(|toggle| {
+                        // GPUI clips to rectangles: the hover fill follows the box's corners.
+                        let inner =
+                            crate::ui::theme::inner_radius(crate::ui::theme::RADIUS_LG, px(1.));
+                        if open {
+                            toggle.rounded_t(inner)
+                        } else {
+                            toggle.rounded(inner)
+                        }
+                    })
                     .cursor_pointer()
                     .hover(move |style| style.bg(hover))
                     .child(
@@ -1051,6 +1062,7 @@ impl SyncView {
                             .flex_shrink_0()
                             .px_2()
                             .py(px(2.))
+                            .rounded_full()
                             .bg(colors.secondary)
                             .text_color(colors.secondary_foreground)
                             .text_xs()
@@ -1069,6 +1081,7 @@ impl SyncView {
                             .flex()
                             .items_center()
                             .justify_center()
+                            .rounded(crate::ui::theme::RADIUS_SM)
                             .cursor_pointer()
                             .hover(|style| style.bg(colors.accent))
                             .child(controls::icon(
@@ -1241,6 +1254,7 @@ impl SyncView {
             .child(
                 div()
                     .overflow_hidden()
+                    .rounded(crate::ui::theme::RADIUS_LG)
                     .border_1()
                     .border_color(border)
                     .children(rows.into_iter().enumerate().map(|(index, row)| {
@@ -1372,7 +1386,7 @@ impl SyncView {
                 .child(
                     div()
                         .max_h(px(112.))
-                        .bg(colors.muted)
+                        .rounded(crate::ui::theme::RADIUS_MD).bg(colors.muted)
                         .p_3()
                         .font_family(monospace_font(cx))
                         .text_size(px(11.))
@@ -1538,16 +1552,10 @@ impl SyncView {
                 .id("e2ee-setup")
                 .w(px(320.))
                 .overflow_hidden()
-                .border_1()
+                .rounded(crate::ui::theme::RADIUS_XL).border_1()
                 .border_color(colors.border.opacity(0.45))
                 .bg(colors.card.opacity(0.95))
-                .shadow(vec![gpui::BoxShadow {
-                    color: gpui::hsla(0., 0., 0., 0.32),
-                    offset: gpui::point(px(0.), px(24.)),
-                    blur_radius: px(70.),
-                    spread_radius: px(0.),
-                    inset: false,
-                }])
+                .shadow(crate::ui::theme::shadow_dialog(crate::ui::theme::is_dark(window)))
                 .occlude()
                 .child(
                     div()
@@ -1564,7 +1572,7 @@ impl SyncView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .bg(colors.accent)
+                                .rounded_full().bg(colors.accent)
                                 .child(controls::icon("product/Key01Icon.svg", 16., colors.foreground)),
                         )
                         .child(
@@ -1642,6 +1650,7 @@ fn health(state: &SyncState, colors: &Theme) -> Option<Div> {
     let amber = amber();
     Some(
         div()
+            .rounded(crate::ui::theme::RADIUS_LG)
             .border_1()
             .border_color(amber.opacity(0.4))
             .bg(amber.opacity(0.05))
@@ -1705,10 +1714,11 @@ fn plain_dialog(
             .flex()
             .flex_col()
             .gap_4()
+            .rounded(crate::ui::theme::RADIUS_XL)
             .border_1()
             .border_color(colors.border)
             .bg(colors.background)
-            .shadow_lg()
+            .shadow(crate::ui::theme::shadow_dialog(colors.background.l < 0.5))
             .occlude()
             .child(
                 div()

@@ -555,6 +555,7 @@ impl ProductPane {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .rounded(crate::ui::theme::RADIUS_MD)
                     .cursor_pointer()
                     .hover(|style| style.bg(colors.accent))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -577,6 +578,7 @@ impl ProductPane {
                 .flex()
                 .items_center()
                 .gap_2()
+                .rounded(crate::ui::theme::RADIUS_MD)
                 .border_1()
                 .border_color(colors.border)
                 .bg(if focused {
@@ -681,6 +683,7 @@ impl ProductPane {
                             .gap_2()
                             .text_sm()
                             .line_height(px(20.))
+                            .rounded(crate::ui::theme::RADIUS_MD)
                             .cursor_pointer()
                             .text_color(tint)
                             .when(active, |view| {
@@ -727,6 +730,7 @@ impl ProductPane {
                     .gap_2()
                     .text_sm()
                     .line_height(px(20.))
+                    .rounded(crate::ui::theme::RADIUS_MD)
                     .cursor_pointer()
                     .text_color(muted)
                     .hover(|style| style.bg(hover).text_color(colors.foreground))

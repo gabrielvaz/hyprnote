@@ -20,7 +20,7 @@ use crate::{
     application::toasts,
     ui::{
         input::{InputEvent, TextInput},
-        theme::{MEDIUM, Theme, theme},
+        theme::{MEDIUM, RADIUS_LG, RADIUS_MD, Theme, theme},
     },
 };
 
@@ -305,6 +305,7 @@ impl PreferencesView {
                                 .flex()
                                 .items_center()
                                 .gap_1()
+                                .rounded(RADIUS_MD)
                                 .cursor_pointer()
                                 .hover(move |style| style.bg(accent))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -500,10 +501,11 @@ impl PreferencesView {
                             .mt_1()
                             .w(px(288.))
                             .p_1()
+                            .rounded(RADIUS_LG)
                             .border_1()
                             .border_color(colors.border)
                             .bg(colors.popover)
-                            .shadow_md()
+                            .shadow(crate::ui::theme::shadow_popover(colors.background.l < 0.5))
                             .occlude()
                             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                                 this.ticket.show_suggestions = false;
@@ -520,6 +522,7 @@ impl PreferencesView {
                                         .py(px(6.))
                                         .text_sm()
                                         .text_color(muted)
+                                        .rounded(crate::ui::popover::ROW)
                                         .cursor_pointer()
                                         .hover(move |style| style.bg(accent))
                                         .child(repo.clone())
@@ -562,6 +565,7 @@ impl PreferencesView {
                     .px_3()
                     .flex()
                     .items_center()
+                    .rounded(RADIUS_MD)
                     .border_1()
                     .border_color(colors.input)
                     .shadow_xs()
@@ -628,6 +632,7 @@ impl PreferencesView {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .rounded(RADIUS_MD)
                     .bg(colors.primary)
                     .when(self.ticket.requesting, |button| button.opacity(0.5))
                     .when(!self.ticket.requesting, |button| {
