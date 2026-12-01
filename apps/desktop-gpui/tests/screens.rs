@@ -640,6 +640,8 @@ fn ai_features(
                     response,
                     provider: "deepgram".into(),
                     model: "nova-3".into(),
+                    dictionary: Vec::new(),
+                    languages: Vec::new(),
                 })
             })
         },

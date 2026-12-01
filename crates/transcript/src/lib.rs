@@ -1,6 +1,7 @@
 pub mod active_speakers;
 mod batch_refine;
 mod channel_state;
+pub mod dictionary;
 mod label;
 mod live_materialize;
 mod meeting_speakers;

@@ -230,6 +230,9 @@ anlg-notification-linux = { path = "../../crates/notification-linux", package = 
 block2 = { workspace = true }
 objc2 = { workspace = true }
 objc2-av-foundation = { workspace = true }
+# Unlocked fork: the spell checker guards dictionary corrections.
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSSpellChecker"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSString", "NSRange"] }
 anlg-apple-calendar = { workspace = true }
 anlg-apple-todo = { path = "../../crates/apple-todo", package = "apple-todo" }
 anlg-dictation-ui-macos = { workspace = true }

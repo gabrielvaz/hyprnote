@@ -184,7 +184,15 @@ impl ProviderServices {
         let services = self.clone();
         Arc::new(move |session, path| {
             let services = services.clone();
-            Box::pin(async move { services.batch(session, path).await })
+            Box::pin(async move {
+                let params = services.batch(session, path).await?;
+                // Unlocked fork: recovered words are corrected with the dictionary.
+                let dictionary = preferences(&services.runtime)
+                    .await
+                    .map(|preferences| super::dictionary::terms(&preferences))
+                    .unwrap_or_default();
+                Ok(super::recovery::RecoveryRequest { params, dictionary })
+            })
         })
     }
 
