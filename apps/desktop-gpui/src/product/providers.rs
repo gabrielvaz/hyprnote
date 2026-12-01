@@ -25,6 +25,11 @@ use crate::ui::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM};
 
 impl gpui::Global for ProviderServices {}
 
+// Unlocked fork: Settings › Transcription's "Your models" and "Add model".
+#[path = "transcription_view.rs"]
+mod transcription_view;
+pub use transcription_view::OpenLocalModels;
+
 /// Shipping's `BillingProvider` runs `configurePaidSettings` each time the account turns paid,
 /// including when the plan loads at launch: a missing transcription provider becomes Anarlog's
 /// hosted model and a missing or unusable language model becomes Anarlog's "Auto". The
@@ -369,6 +374,10 @@ enum Saved {
     Choice,
     Card(&'static str),
     Effort,
+    /// Unlocked fork: a model added or edited in "Add model".
+    Added(&'static str),
+    /// Unlocked fork: "Your models" changed without a new choice.
+    List,
 }
 
 /// `settings/ai/{stt,llm}`: "Model being used" plus the provider cards. Choices save as one
@@ -401,6 +410,9 @@ pub struct ProviderView {
     generation: u64,
     operation: Option<Operation>,
     status: String,
+    /// Unlocked fork: the open "Add model" dialog, and its typed model identifier.
+    picker: Option<transcription_view::Picker>,
+    model_id: Entity<TextInput>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -413,6 +425,7 @@ impl ProviderView {
         if self.kind != kind {
             self.kind = kind;
             self.expanded = None;
+            self.picker = None;
         }
         self.menu = false;
         self.model_menu = false;
@@ -426,6 +439,7 @@ impl ProviderView {
         let search = cx.new(|cx| TextInput::new("Search providers...", cx).inline());
         let base = cx.new(|cx| TextInput::new("Base URL", cx));
         let secret = cx.new(|cx| TextInput::new("Enter your API key", cx).secret());
+        let model_id = cx.new(|cx| TextInput::new("Model ID", cx));
         let mut subscriptions: Vec<Subscription> = [&model, &base, &secret]
             .into_iter()
             .map(|input| {
@@ -439,6 +453,7 @@ impl ProviderView {
                         this.generation = this.generation.wrapping_add(1);
                         cx.notify();
                     }
+                    InputEvent::Submitted if this.picker.is_some() => this.save_added(cx),
                     InputEvent::Submitted if input == this.model => this.save_choice(cx),
                     InputEvent::Submitted => this.save_provider(cx),
                     InputEvent::Rejected => {}
@@ -446,6 +461,12 @@ impl ProviderView {
             })
             .collect();
         subscriptions.push(cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()));
+        subscriptions.push(cx.subscribe(&model_id, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Submitted) {
+                this.save_added(cx);
+            }
+            cx.notify();
+        }));
         let mut view = Self {
             services,
             kind: ProviderKind::Stt,
@@ -468,6 +489,8 @@ impl ProviderView {
             generation: 0,
             operation: None,
             status: String::new(),
+            picker: None,
+            model_id,
             _subscriptions: subscriptions,
         };
         view.reload(true, cx);
@@ -517,7 +540,7 @@ impl ProviderView {
         self.on_device_loading = true;
         let generation = self.generation;
         let reply = self.services.runtime.read(desktop_runtime::CancellationToken::new(), |services| async move {
-            let rows = services.executor.execute("SELECT id,value_json FROM app_settings WHERE (id LIKE 'ai_provider:%' OR id IN ('current_stt_provider','current_stt_model','current_llm_provider','current_llm_model','current_llm_reasoning_effort')) AND length(CAST(value_json AS BLOB)) <= 524288 LIMIT 256".into(), vec![]).await.map_err(failure)?;
+            let rows = services.executor.execute("SELECT id,value_json FROM app_settings WHERE (id LIKE 'ai_provider:%' OR id IN ('current_stt_provider','current_stt_model','current_llm_provider','current_llm_model','current_llm_reasoning_effort','transcription_added_models')) AND length(CAST(value_json AS BLOB)) <= 524288 LIMIT 256".into(), vec![]).await.map_err(failure)?;
             let values: BTreeMap<String, String> = rows.iter().map(|row| Ok((row["id"].as_str().ok_or_else(|| failure("Invalid setting ID"))?.to_owned(), row["value_json"].as_str().ok_or_else(|| failure("Invalid setting value"))?.to_owned()))).collect::<Result<_>>()?;
             let parsed = values.iter().map(|(key, value)| Ok((key.clone(), serde_json::from_str(value).map_err(failure)?))).collect::<Result<_>>()?;
             Ok(Snapshot { values, parsed })
@@ -926,10 +949,17 @@ impl ProviderView {
                                     this.secret
                                         .update(cx, |input, cx| input.set_text(String::new(), cx));
                                 }
-                                Saved::Effort => {}
+                                Saved::Effort | Saved::List => {}
+                                Saved::Added(_) => {}
                             }
                         }
-                        if let Saved::Card(provider) = part {
+                        // Unlocked fork: an added model closes "Add model".
+                        if let Saved::Added(_) = part {
+                            this.picker = None;
+                            this.expanded = None;
+                            this.restore_card(cx);
+                        }
+                        if let Saved::Card(provider) | Saved::Added(provider) = part {
                             crate::telemetry::track(
                                 "ai_provider_configured",
                                 &[
@@ -1415,6 +1445,9 @@ fn pill(colors: &Theme) -> Div {
 
 impl Render for ProviderView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.kind == ProviderKind::Stt {
+            return self.render_transcription(window, cx);
+        }
         let colors = theme(window);
         let provider = self.provider();
         let provider_info = catalog(self.kind).iter().find(|info| info.id == provider);
@@ -1590,6 +1623,7 @@ impl Render for ProviderView {
                         )
                     }),
             )
+            .into_any_element()
     }
 }
 
