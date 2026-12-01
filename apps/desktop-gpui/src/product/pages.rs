@@ -1847,81 +1847,151 @@ impl PreferencesView {
             .into_any_element()
     }
 
-    /// `settings/dictation.tsx` and `dictation-shortcut.tsx`.
+    /// `settings/dictation.tsx` and `dictation-shortcut.tsx`. Unlocked fork: grouped into
+    /// titled sections (setup, Shortcuts, Behavior, Language & dictionary, Try it), each a card
+    /// of aligned rows.
     pub(super) fn dictation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme(window);
         let pro = super::account::local_features(cx);
+        // A compact "Open" that jumps to another settings page; named for screen readers.
+        let open_page = |label: &'static str, page: &'static str, cx: &mut Context<Self>| {
+            let open = cx.listener(move |_, _: &gpui::ClickEvent, _, cx| {
+                cx.emit(super::OpenSettingsPage(page))
+            });
+            controls::outline_button(
+                SharedString::from(format!("dictation-open-{page}")),
+                "Open",
+                true,
+                &colors,
+                Some(Box::new(open)),
+            )
+            .aria_label(format!("Open {label}"))
+            .h(px(28.))
+            .px_3()
+            .text_xs()
+        };
+        let link_row = |label: &'static str,
+                        detail: &'static str,
+                        page: &'static str,
+                        cx: &mut Context<Self>| {
+            setting_row(
+                label,
+                Some(detail.into()),
+                false,
+                open_page(label, page, cx),
+                &colors,
+            )
+            .into_any_element()
+        };
+
+        let setup = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(controls::settings_card(
+                [
+                    self.gated_switch_row(
+                        "dictation_enabled",
+                        "Enable dictation",
+                        Some("Voice type in any app with a keyboard shortcut."),
+                        pro,
+                        true,
+                        &colors,
+                        cx,
+                    ),
+                    link_row(
+                        "Permissions",
+                        "Dictation needs microphone and accessibility access.",
+                        "permissions",
+                        cx,
+                    ),
+                ],
+                &colors,
+            ))
+            .when(self.flag("dictation_enabled"), |view| {
+                view.child(self.dictation_status(&colors, cx))
+            });
+
+        let behavior = controls::settings_section(
+            "Behavior",
+            Some("How dictation listens and what you see while you speak."),
+            controls::settings_card(
+                [
+                    self.microphone_row(window, cx),
+                    self.gated_switch_row(
+                        "dictation_live_preview",
+                        "Live transcript preview",
+                        Some("Show the words as you speak, before they are typed."),
+                        pro,
+                        true,
+                        &colors,
+                        cx,
+                    ),
+                ],
+                &colors,
+            ),
+            &colors,
+        );
+
+        let language = controls::settings_section(
+            "Language & dictionary",
+            None,
+            controls::settings_card(
+                [
+                    link_row(
+                        "Language & transcription",
+                        "The language you speak and the model that transcribes it.",
+                        "transcription",
+                        cx,
+                    ),
+                    link_row(
+                        "Dictionary",
+                        "Names and terms dictation should spell your way.",
+                        "dictionary",
+                        cx,
+                    ),
+                ],
+                &colors,
+            ),
+            &colors,
+        );
+
+        let try_it = controls::settings_section(
+            "Try it",
+            Some("Dictate into the box below to check your setup."),
+            div()
+                .flex()
+                .flex_col()
+                .gap_6()
+                .child(
+                    div()
+                        .min_h(px(64.))
+                        .px_3()
+                        .py_2()
+                        .rounded(RADIUS_MD)
+                        .border_1()
+                        .border_color(colors.input)
+                        .bg(colors.background)
+                        .shadow_xs()
+                        .text_sm()
+                        .child(self.dictation_try.clone()),
+                )
+                .children(self.last_dictation(&colors, cx)),
+            &colors,
+        );
+
         page("Dictation", 32.)
             .child(plan_gate(
                 pro,
                 div()
                     .flex()
                     .flex_col()
-                    .gap_6()
-                    .child(self.gated_switch_row(
-                        "dictation_enabled",
-                        "Enable dictation",
-                        None,
-                        pro,
-                        true,
-                        &colors,
-                        cx,
-                    ))
+                    .gap_8()
+                    .child(setup)
                     .child(self.dictation_shortcuts(&colors, cx))
-                    .child(self.microphone_row(window, cx))
-                    .child(self.gated_switch_row(
-                        "dictation_live_preview",
-                        "Live transcript preview",
-                        None,
-                        pro,
-                        true,
-                        &colors,
-                        cx,
-                    ))
-                    .child(
-                        div().flex().flex_wrap().gap_2().children(
-                            [
-                                ("Permissions", "permissions"),
-                                ("Language & transcription", "transcription"),
-                                ("Dictionary", "dictionary"),
-                            ]
-                            .map(|(label, page)| {
-                                let open = cx.listener(move |_, _: &gpui::ClickEvent, _, cx| {
-                                    cx.emit(super::OpenSettingsPage(page))
-                                });
-                                controls::outline_button(
-                                    label,
-                                    label,
-                                    true,
-                                    &colors,
-                                    Some(Box::new(open)),
-                                )
-                            }),
-                        ),
-                    )
-                    .when(self.flag("dictation_enabled"), |view| {
-                        view.child(self.dictation_status(&colors, cx))
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .text_sm()
-                            .child("Try dictation")
-                            .child(
-                                div()
-                                    .min_h(px(64.))
-                                    .px_3()
-                                    .py_2()
-                                    .rounded(RADIUS_MD)
-                                    .border_1()
-                                    .border_color(colors.input)
-                                    .shadow_xs()
-                                    .child(self.dictation_try.clone()),
-                            ),
-                    )
-                    .children(self.last_dictation(&colors, cx)),
+                    .child(behavior)
+                    .child(language)
+                    .child(try_it),
                 cx,
             ))
             .into_any_element()

@@ -1,7 +1,7 @@
 //! `settings/dictation-shortcut.tsx`: recording a dictation shortcut stores modifiers plus the
 //! DOM `KeyboardEvent.code` ("Control+Alt+KeyD"), the format the shortcut plugin parses.
 //!
-//! Unlocked fork: the "Keyboard shortcuts" card with "Hold to talk", "Hands-free" and "Paste
+//! Unlocked fork: the "Shortcuts" section with "Hold to talk", "Hands-free" and "Paste
 //! last dictation" rows. On macOS the recorder stores which side's modifier was held
 //! ("LeftAlt+Backquote") and modifier-only shortcuts ("RightSuper", "Fn").
 
@@ -14,7 +14,10 @@ use serde_json::json;
 use super::{controls, preferences_view::PreferencesView};
 use crate::{
     dictation::keys::{self, Chord, HandsFree, Held, ShortcutSettings, Side},
-    ui::{a11y::Accessible, theme::Theme},
+    ui::{
+        a11y::Accessible,
+        theme::{RADIUS_MD, RADIUS_SM, Theme},
+    },
 };
 
 /// What a key press does while recording.
@@ -292,7 +295,9 @@ impl PreferencesView {
         cx.notify();
     }
 
-    /// The "Keyboard shortcuts" card of the Dictation page.
+    /// The "Shortcuts" section of the Dictation page. Unlocked fork: each row keeps its title on
+    /// the left and one right-aligned cluster of key chips plus a compact Add button on the
+    /// right; chips wrap inside the cluster instead of dropping under the title.
     pub(super) fn dictation_shortcuts(&self, colors: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let settings = self.shortcut_settings();
         let enabled = self.writable(keys::HOLD_KEY);
@@ -302,255 +307,312 @@ impl PreferencesView {
             .flatten();
         let warnings = settings.conflicts();
 
-        let keys_button =
-            |id: String, shortcut: Option<&str>, target: Target, cx: &mut Context<Self>| {
-                let listening = recording == Some(target);
-                let labels = shortcut.map(labels).unwrap_or_default();
-                let label = if listening {
-                    "Press keys… Esc to cancel".to_owned()
-                } else {
-                    format!("Change shortcut {}", labels.join(" + "))
-                };
-                let mut button = div()
-                    .id(SharedString::from(id))
-                    .a11y_button(label)
-                    .h(px(28.))
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .rounded(crate::ui::theme::RADIUS_MD)
-                    .border_1()
-                    .border_color(if listening {
-                        colors.primary
-                    } else {
-                        colors.input
-                    })
-                    .bg(colors.background)
-                    .shadow_xs()
-                    .text_xs()
-                    .font_weight(crate::ui::theme::MEDIUM);
-                if listening {
-                    button = button.child(
+        // The clickable key caps of one shortcut; clicking records a replacement.
+        let keycaps = |id: String, shortcut: &str, target: Target, cx: &mut Context<Self>| {
+            let listening = recording == Some(target);
+            let labels = labels(shortcut);
+            let name = if listening {
+                "Press keys… Esc to cancel".to_owned()
+            } else {
+                format!("Change shortcut {}", labels.join(" + "))
+            };
+            div()
+                .id(SharedString::from(id))
+                .a11y_button(name)
+                .h(px(24.))
+                .px(px(3.))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(3.))
+                .rounded(RADIUS_SM)
+                .when(listening, |view| {
+                    view.px_1()
+                        .text_color(colors.muted_foreground)
+                        .child("Press keys… (Esc to cancel)")
+                })
+                .when(!listening, |view| {
+                    view.children(labels.into_iter().map(|label| {
                         div()
-                            .text_color(colors.muted_foreground)
-                            .child("Press keys… (Esc to cancel)"),
-                    );
-                } else {
-                    for (index, label) in labels.into_iter().enumerate() {
-                        if index > 0 {
-                            button =
-                                button.child(div().text_color(colors.muted_foreground).child("+"));
-                        }
-                        button = button.child(
-                            div()
-                                .px(px(6.))
-                                .py(px(1.))
-                                .rounded(crate::ui::theme::RADIUS_SM)
-                                .border_1()
-                                .border_color(colors.border)
-                                .bg(colors.muted)
-                                .child(label),
-                        );
-                    }
-                }
-                if enabled {
-                    button = button
-                        .cursor_pointer()
+                            .h(px(20.))
+                            .min_w(px(20.))
+                            .px(px(5.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(RADIUS_SM)
+                            .border_1()
+                            .border_color(colors.border)
+                            .bg(colors.muted)
+                            .text_color(colors.foreground)
+                            .child(label)
+                    }))
+                })
+                .when(enabled, |view| {
+                    view.cursor_pointer()
                         .hover(|style| style.bg(colors.accent))
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.start_capture(target, window, cx)
-                        }));
-                }
-                button
-            };
-        let remove_button =
-            |id: String, remove: Box<dyn Fn(&mut ShortcutSettings)>, cx: &mut Context<Self>| {
-                div()
-                    .id(SharedString::from(id))
-                    .a11y_button("Remove shortcut")
-                    .rounded(crate::ui::theme::RADIUS_MD)
-                    .size(px(28.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(enabled, |view| {
-                        view.cursor_pointer()
-                            .hover(|style| style.bg(colors.accent))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.set_recording_shortcut(false, cx);
-                                this.edit_shortcuts(cx, |settings| remove(settings));
-                            }))
-                    })
-                    .child(controls::icon(
-                        "product/XIcon.svg",
-                        14.,
-                        colors.muted_foreground,
-                    ))
-            };
+                        }))
+                })
+        };
+        // One stored shortcut: its key caps and a remove button that shows on hover.
+        let chip = |group: String,
+                    listening: bool,
+                    body: Vec<AnyElement>,
+                    remove_name: String,
+                    remove: Box<dyn Fn(&mut ShortcutSettings)>,
+                    cx: &mut Context<Self>| {
+            let group = SharedString::from(group);
+            div()
+                .group(group.clone())
+                .relative()
+                .h(px(28.))
+                .px(px(2.))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(2.))
+                .rounded(RADIUS_MD)
+                .border_1()
+                .border_color(if listening {
+                    colors.primary
+                } else {
+                    colors.input
+                })
+                .bg(colors.background)
+                .shadow_xs()
+                .text_xs()
+                .font_weight(crate::ui::theme::MEDIUM)
+                .children(body)
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{group}-remove")))
+                        .a11y_button(remove_name)
+                        .a11y_disabled(!enabled)
+                        // A badge on the chip's corner, so the hidden button takes no room.
+                        .absolute()
+                        .top(px(-7.))
+                        .right(px(-7.))
+                        .size(px(16.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(colors.input)
+                        .bg(colors.background)
+                        .shadow_xs()
+                        .opacity(0.)
+                        .group_hover(group, |style| style.opacity(1.))
+                        .when(enabled, |view| {
+                            view.cursor_pointer()
+                                .hover(|style| style.bg(colors.accent))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.set_recording_shortcut(false, cx);
+                                    this.edit_shortcuts(cx, |settings| remove(settings));
+                                }))
+                        })
+                        .child(controls::icon(
+                            "product/XIcon.svg",
+                            10.,
+                            colors.muted_foreground,
+                        )),
+                )
+                .into_any_element()
+        };
+        // The compact "Add" that records a new shortcut into `target`.
         let add_button = |id: &'static str, target: Target, cx: &mut Context<Self>| {
-            let open = cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.start_capture(target, window, cx)
-            });
-            controls::outline_button(
-                id,
-                if recording == Some(target) {
+            let listening = recording == Some(target);
+            div()
+                .id(id)
+                .a11y_button(if listening {
                     "Press keys…"
                 } else {
                     "Add shortcut"
-                },
-                enabled,
-                colors,
-                Some(Box::new(open)),
-            )
-            .h(px(28.))
-            .px_3()
-            .text_xs()
+                })
+                .a11y_disabled(!enabled)
+                .h(px(28.))
+                .px_2()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap_1()
+                .rounded(RADIUS_MD)
+                .border_1()
+                .border_color(if listening {
+                    colors.primary
+                } else {
+                    colors.input
+                })
+                .text_xs()
+                .font_weight(crate::ui::theme::MEDIUM)
+                .text_color(colors.muted_foreground)
+                .when(!listening, |view| {
+                    view.child(controls::icon(
+                        "product/PlusIcon.svg",
+                        14.,
+                        colors.muted_foreground,
+                    ))
+                    .child("Add")
+                })
+                .when(listening, |view| view.child("Press keys…"))
+                .when(!enabled, |view| view.opacity(0.5))
+                .when(enabled, |view| {
+                    view.cursor_pointer()
+                        .hover(|style| style.bg(colors.accent).text_color(colors.foreground))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.start_capture(target, window, cx)
+                        }))
+                })
+                .into_any_element()
         };
-        let row = |title: &'static str, detail: &'static str, body: gpui::Div| {
+        // The right-hand cluster: it wraps within itself, aligned right, beside the title.
+        let cluster = |items: Vec<AnyElement>| {
             div()
-                .p_4()
+                .max_w(px(360.))
                 .flex()
                 .flex_wrap()
-                .items_start()
-                .justify_between()
-                .gap_4()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .min_w(px(180.))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(crate::ui::theme::MEDIUM)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(colors.muted_foreground)
-                                .child(detail),
-                        ),
-                )
-                .child(body.flex().flex_col().items_end().gap_2())
+                .justify_end()
+                .items_center()
+                .gap_2()
+                .children(items)
+        };
+        let row = |title: &'static str, detail: &'static str, items: Vec<AnyElement>| {
+            controls::setting_row(title, Some(detail.into()), false, cluster(items), colors)
+                .into_any_element()
         };
 
-        let mut hold = div();
+        let mut hold = Vec::new();
         for (index, shortcut) in settings.hold.iter().enumerate() {
-            hold = hold.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(keys_button(
-                        format!("dictation-hold-{index}"),
-                        Some(shortcut),
-                        Target::Hold(Some(index)),
-                        cx,
-                    ))
-                    .child(remove_button(
-                        format!("dictation-hold-remove-{index}"),
-                        Box::new(move |settings| {
-                            if index < settings.hold.len() {
-                                settings.hold.remove(index);
-                            }
-                        }),
-                        cx,
-                    )),
-            );
+            let target = Target::Hold(Some(index));
+            hold.push(chip(
+                format!("dictation-hold-{index}-chip"),
+                recording == Some(target),
+                vec![
+                    keycaps(format!("dictation-hold-{index}"), shortcut, target, cx)
+                        .into_any_element(),
+                ],
+                format!("Remove shortcut {}", labels(shortcut).join(" + ")),
+                Box::new(move |settings| {
+                    if index < settings.hold.len() {
+                        settings.hold.remove(index);
+                    }
+                }),
+                cx,
+            ));
         }
-        let reset = cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.set_recording_shortcut(false, cx);
-            this.edit_shortcuts(cx, |settings| {
-                settings.hold = vec![keys::DEFAULT_HOLD.to_owned()]
+        hold.push(add_button("dictation-hold-add", Target::Hold(None), cx));
+        // Reset only when it would change something.
+        if settings.hold != [keys::DEFAULT_HOLD] {
+            let reset = cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.set_recording_shortcut(false, cx);
+                this.edit_shortcuts(cx, |settings| {
+                    settings.hold = vec![keys::DEFAULT_HOLD.to_owned()]
+                });
             });
-        });
-        hold = hold.child(
-            div()
-                .flex()
-                .gap_2()
-                .child(
-                    controls::outline_button(
-                        "dictation-hold-reset",
-                        "Reset",
-                        enabled,
-                        colors,
-                        Some(Box::new(reset)),
-                    )
-                    .h(px(28.))
-                    .px_3()
-                    .text_xs(),
-                )
-                .child(add_button("dictation-hold-add", Target::Hold(None), cx)),
-        );
-
-        let mut hands_free = div();
-        for (index, pair) in settings.hands_free.iter().enumerate() {
-            hands_free = hands_free.child(
+            hold.push(
                 div()
+                    .id("dictation-hold-reset")
+                    .a11y_button("Reset to default")
+                    .a11y_disabled(!enabled)
+                    .h(px(28.))
+                    .px_2()
                     .flex()
+                    .flex_shrink_0()
                     .items_center()
-                    .gap_1()
-                    .child(keys_button(
-                        format!("dictation-free-start-{index}"),
-                        Some(&pair.start),
-                        Target::HandsFreeStart(Some(index)),
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .px_1()
-                            .text_xs()
-                            .text_color(colors.muted_foreground)
-                            .child("then"),
-                    )
-                    .child(keys_button(
-                        format!("dictation-free-stop-{index}"),
-                        Some(&pair.stop),
-                        Target::HandsFreeStop(index),
-                        cx,
-                    ))
-                    .child(remove_button(
-                        format!("dictation-free-remove-{index}"),
-                        Box::new(move |settings| {
-                            if index < settings.hands_free.len() {
-                                settings.hands_free.remove(index);
-                            }
-                        }),
-                        cx,
-                    )),
+                    .rounded(RADIUS_MD)
+                    .text_xs()
+                    .font_weight(crate::ui::theme::MEDIUM)
+                    .text_color(colors.muted_foreground)
+                    .child("Reset")
+                    .when(!enabled, |view| view.opacity(0.5))
+                    .when(enabled, |view| {
+                        view.cursor_pointer()
+                            .hover(|style| style.bg(colors.accent).text_color(colors.foreground))
+                            .on_click(reset)
+                    })
+                    .into_any_element(),
             );
         }
-        hands_free = hands_free.child(add_button(
+
+        let mut hands_free = Vec::new();
+        for (index, pair) in settings.hands_free.iter().enumerate() {
+            let start = Target::HandsFreeStart(Some(index));
+            let stop = Target::HandsFreeStop(index);
+            hands_free.push(chip(
+                format!("dictation-free-{index}-chip"),
+                recording == Some(start) || recording == Some(stop),
+                vec![
+                    keycaps(
+                        format!("dictation-free-start-{index}"),
+                        &pair.start,
+                        start,
+                        cx,
+                    )
+                    .into_any_element(),
+                    div()
+                        .px(px(2.))
+                        .text_color(colors.muted_foreground)
+                        .font_weight(gpui::FontWeight::NORMAL)
+                        .child("then")
+                        .into_any_element(),
+                    keycaps(format!("dictation-free-stop-{index}"), &pair.stop, stop, cx)
+                        .into_any_element(),
+                ],
+                format!(
+                    "Remove shortcut {} then {}",
+                    labels(&pair.start).join(" + "),
+                    labels(&pair.stop).join(" + ")
+                ),
+                Box::new(move |settings| {
+                    if index < settings.hands_free.len() {
+                        settings.hands_free.remove(index);
+                    }
+                }),
+                cx,
+            ));
+        }
+        hands_free.push(add_button(
             "dictation-free-add",
             Target::HandsFreeStart(None),
             cx,
         ));
 
         let paste = match &settings.paste {
-            Some(shortcut) => div().child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(keys_button(
-                        "dictation-paste".into(),
-                        Some(shortcut),
-                        Target::Paste,
-                        cx,
-                    ))
-                    .child(remove_button(
-                        "dictation-paste-remove".into(),
-                        Box::new(|settings| settings.paste = None),
-                        cx,
-                    )),
-            ),
-            None => div().child(add_button("dictation-paste-add", Target::Paste, cx)),
+            Some(shortcut) => vec![chip(
+                "dictation-paste-chip".into(),
+                recording == Some(Target::Paste),
+                vec![
+                    keycaps("dictation-paste".into(), shortcut, Target::Paste, cx)
+                        .into_any_element(),
+                ],
+                format!("Remove shortcut {}", labels(shortcut).join(" + ")),
+                Box::new(|settings| settings.paste = None),
+                cx,
+            )],
+            None => vec![add_button("dictation-paste-add", Target::Paste, cx)],
         };
 
-        div()
+        let rows = [
+            row(
+                "Hold to talk",
+                "Hold to start voice typing. Release to finish.",
+                hold,
+            ),
+            row(
+                "Hands-free",
+                "Press to start voice typing. Press again to finish.",
+                hands_free,
+            ),
+            row(
+                "Paste last dictation",
+                "Paste your last dictation again, in any app.",
+                paste,
+            ),
+        ];
+
+        let body = div()
             .id("dictation-shortcuts")
             .track_focus(&self.shortcut_focus)
             .on_key_down(
@@ -562,56 +624,14 @@ impl PreferencesView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(crate::ui::theme::MEDIUM)
-                            .child("Keyboard shortcuts"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(colors.muted_foreground)
-                            .child("Choose the keys you press to voice type in any app."),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .rounded(crate::ui::theme::RADIUS_LG)
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(colors.border)
-                    .child(row(
-                        "Hold to talk",
-                        "Hold to start voice typing. Release to finish.",
-                        hold,
-                    ))
-                    .child(div().h(px(1.)).bg(colors.border))
-                    .child(row(
-                        "Hands-free",
-                        "Press to start voice typing. Press again to finish.",
-                        hands_free,
-                    ))
-                    .child(div().h(px(1.)).bg(colors.border))
-                    .child(row(
-                        "Paste last dictation",
-                        "Paste your last dictation again, in any app.",
-                        paste,
-                    )),
-            )
+            .child(controls::settings_card(rows, colors))
             .when_some(self.shortcut_error.clone(), |view, error| {
                 view.child(
                     div()
                         .id("shortcut-error")
                         .a11y_status(error.clone(), true)
-                        .text_sm()
+                        .px_1()
+                        .text_xs()
                         .text_color(colors.destructive)
                         .child(error),
                 )
@@ -622,11 +642,19 @@ impl PreferencesView {
                         "dictation-shortcut-conflict-{index}"
                     )))
                     .a11y_status(warning.clone(), false)
+                    .px_1()
                     .text_xs()
                     .text_color(colors.destructive)
                     .child(warning)
-            }))
-            .into_any_element()
+            }));
+
+        controls::settings_section(
+            "Shortcuts",
+            Some("Choose the keys you press to voice type in any app."),
+            body,
+            colors,
+        )
+        .into_any_element()
     }
 }
 
