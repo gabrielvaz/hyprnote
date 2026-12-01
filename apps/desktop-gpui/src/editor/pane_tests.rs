@@ -486,3 +486,67 @@ fn a_code_paste_lands_only_if_the_selection_holds_while_it_is_prepared(cx: &mut 
     cx.run_until_parked();
     assert_eq!(texts(&editor, cx), ["edit\none\ntwo"]);
 }
+
+/// Unlocked fork: a right click keeps a selection it lands in and opens Cut, Copy and Paste;
+/// outside the selection it first moves the caret there. Esc closes the menu, and its Copy
+/// copies the selection as ⌘C does.
+#[gpui::test]
+fn a_right_click_opens_the_edit_menu_and_moves_the_caret_outside_the_selection(
+    cx: &mut TestAppContext,
+) {
+    use super::{context_menu::ClipboardCommand, model::Selection};
+    let (fixture, cx) = fixture(cx, vec![paragraph("one fish two fish")]);
+    let editor = fixture.editor.clone();
+    settle(cx, |cx| {
+        editor.read_with(cx, |editor, _| !editor.layouts.is_empty())
+    });
+    // "fish" is units 5..9 (the paragraph opens at 0); "two" starts at 10.
+    let fish = Selection { anchor: 5, head: 9 };
+    let (inside, outside) = editor.update(cx, |editor, _| {
+        editor.model.as_mut().unwrap().select(fish);
+        let at = |range: std::ops::Range<usize>| {
+            editor
+                .layouts
+                .values()
+                .find_map(|layout| layout.bounds_for(range.clone()))
+                .unwrap()
+                .center()
+        };
+        (at(6..8), at(14..16))
+    });
+    let menu_open = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| editor.context_menu.is_some())
+    };
+    let selection = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| editor.model.as_ref().unwrap().selection)
+    };
+
+    cx.simulate_mouse_down(inside, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(inside, MouseButton::Right, Modifiers::none());
+    frame(cx);
+    assert!(menu_open(cx));
+    assert_eq!(selection(cx), fish);
+
+    cx.simulate_keystrokes("escape");
+    assert!(!menu_open(cx));
+    assert_eq!(selection(cx), fish);
+
+    cx.simulate_mouse_down(outside, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(outside, MouseButton::Right, Modifiers::none());
+    frame(cx);
+    assert!(menu_open(cx));
+    let moved = selection(cx);
+    assert!(
+        moved.is_empty() && (13..=17).contains(&moved.head),
+        "{moved:?}"
+    );
+
+    editor.update_in(cx, |editor, window, cx| {
+        editor.model.as_mut().unwrap().select(fish);
+        editor.run_clipboard_command(ClipboardCommand::Copy, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(!menu_open(cx));
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some("fish"));
+}

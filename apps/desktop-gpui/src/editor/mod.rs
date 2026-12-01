@@ -2,6 +2,7 @@ pub mod accessibility;
 mod app_link;
 mod attachments;
 mod clipboard;
+mod context_menu;
 pub mod document;
 pub mod drop;
 pub mod find;

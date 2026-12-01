@@ -60,10 +60,10 @@ pub struct EditorPane {
     mention_cancel: Option<CancellationToken>,
     focused: bool,
     /// Whether edits are refused: while `locked` or while a deletion holds the note.
-    read_only: bool,
+    pub(super) read_only: bool,
     /// Set by `set_read_only`, for a quit, a closing window or a brief being written.
     locked: bool,
-    dragging: bool,
+    pub(super) dragging: bool,
     drag_position: Option<Point<Pixels>>,
     drag_scroll: Option<gpui::Task<()>>,
     pub(super) viewport: Option<gpui::Bounds<Pixels>>,
@@ -94,6 +94,8 @@ pub struct EditorPane {
     /// Each painted image's width, where a resize starts from.
     image_widths: HashMap<u64, Pixels>,
     pub(super) resize: Option<ImageResize>,
+    /// Unlocked fork: the open right-click menu (Cut, Copy, Paste).
+    pub(super) context_menu: Option<super::context_menu::ContextMenu>,
 }
 
 /// An image being resized from one of its handles (shipping's `handleResizeStart`).
@@ -348,6 +350,7 @@ impl EditorPane {
             selected_image: None,
             image_widths: HashMap::new(),
             resize: None,
+            context_menu: None,
         }
     }
 
@@ -2594,6 +2597,14 @@ impl Render for EditorPane {
                     cx.notify();
                 }),
             )
+            // Unlocked fork: the right-click menu, after moving the caret like macOS.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                    this.open_context_menu(event, window, cx);
+                    cx.stop_propagation();
+                }),
+            )
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
                 if !event
                     .pressed_button
@@ -2870,6 +2881,7 @@ impl Render for EditorPane {
             )
             .children(menu.map(gpui::deferred))
             .children(mentions.map(gpui::deferred))
+            .children(self.context_menu_view(window, cx))
             .child(
                 canvas(
                     move |_, _, _| (),

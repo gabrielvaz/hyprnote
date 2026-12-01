@@ -11,6 +11,51 @@ use super::{
 use crate::ui::caret::Caret;
 
 impl EditorPane {
+    /// Pastes the clipboard at the selection, as ⌘V (rich) or ⌘⇧V (`plain`) and the
+    /// right-click Paste do.
+    pub(super) fn paste_clipboard(
+        &mut self,
+        plain: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(item) = cx.read_from_clipboard() {
+            // Unlocked fork: screenshot tools and Finder put a copied image on the
+            // clipboard as its file path; paste the file, not the path text.
+            let copied_files = item
+                .text()
+                .and_then(|text| super::drop::copied_files(&text));
+            if let Some(paths) = copied_files {
+                self.paste_files(&paths, window, cx);
+                cx.notify();
+            } else if let Some(text) = item.text() {
+                let metadata = if plain {
+                    None
+                } else {
+                    item.metadata().cloned()
+                };
+                self.paste(text, metadata, !plain, cx);
+            } else if let Some(gpui::ClipboardEntry::Image(image)) = item
+                .entries()
+                .iter()
+                .find(|entry| matches!(entry, gpui::ClipboardEntry::Image(_)))
+            {
+                self.paste_image(image.clone(), cx);
+                cx.notify();
+            } else if let Some(gpui::ClipboardEntry::ExternalPaths(paths)) = item
+                .entries()
+                .iter()
+                .find(|entry| matches!(entry, gpui::ClipboardEntry::ExternalPaths(_)))
+            {
+                // Unlocked fork: a screenshot copied from its thumbnail or Finder
+                // arrives as a file; paste it like a drop at the caret.
+                let paths = paths.paths().to_vec();
+                self.paste_files(&paths, window, cx);
+                cx.notify();
+            }
+        }
+    }
+
     pub(super) fn key(
         &mut self,
         event: &KeyDownEvent,
@@ -20,6 +65,11 @@ impl EditorPane {
         Caret::reset_entity(&self.caret, cx);
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
+        // Unlocked fork: Esc closes the right-click menu; any other key closes it and goes on.
+        if self.close_context_menu(cx) && key == "escape" {
+            cx.stop_propagation();
+            return;
+        }
         // A clicked image is node-selected: Backspace or Delete removes it, as in shipping.
         if let Some((start, id)) = self.selected_image.take()
             && matches!(key, "backspace" | "delete")
@@ -136,41 +186,7 @@ impl EditorPane {
                     return;
                 }
                 "v" => {
-                    if let Some(item) = cx.read_from_clipboard() {
-                        // Unlocked fork: screenshot tools and Finder put a copied image on the
-                        // clipboard as its file path; paste the file, not the path text.
-                        let copied_files = item
-                            .text()
-                            .and_then(|text| super::drop::copied_files(&text));
-                        if let Some(paths) = copied_files {
-                            self.paste_files(&paths, window, cx);
-                            cx.notify();
-                        } else if let Some(text) = item.text() {
-                            let metadata = if modifiers.shift {
-                                None
-                            } else {
-                                item.metadata().cloned()
-                            };
-                            self.paste(text, metadata, !modifiers.shift, cx);
-                        } else if let Some(gpui::ClipboardEntry::Image(image)) = item
-                            .entries()
-                            .iter()
-                            .find(|entry| matches!(entry, gpui::ClipboardEntry::Image(_)))
-                        {
-                            self.paste_image(image.clone(), cx);
-                            cx.notify();
-                        } else if let Some(gpui::ClipboardEntry::ExternalPaths(paths)) = item
-                            .entries()
-                            .iter()
-                            .find(|entry| matches!(entry, gpui::ClipboardEntry::ExternalPaths(_)))
-                        {
-                            // Unlocked fork: a screenshot copied from its thumbnail or Finder
-                            // arrives as a file; paste it like a drop at the caret.
-                            let paths = paths.paths().to_vec();
-                            self.paste_files(&paths, window, cx);
-                            cx.notify();
-                        }
-                    }
+                    self.paste_clipboard(modifiers.shift, window, cx);
                     cx.stop_propagation();
                     return;
                 }
