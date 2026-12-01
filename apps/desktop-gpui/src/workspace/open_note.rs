@@ -2024,6 +2024,9 @@ impl NoteView {
                 div()
                     .w_full()
                     .max_w(crate::ui::NOTE_MAX_WIDTH)
+                    // Unlocked fork: the title starts where the memo text, the summary title
+                    // and the Shared screens box do (the editor's 12px row inset).
+                    .px(px(12.))
                     .font_family(crate::ui::theme::serif_font(cx))
                     .font_weight(gpui::FontWeight::NORMAL)
                     .child(self.heading.clone()),
@@ -3394,6 +3397,8 @@ impl Render for NoteView {
                         transcript
                     }
                 };
+                // Unlocked fork: the Transcript tab shows the meeting's title too.
+                let heading = self.memo_heading(colors, cx);
                 div()
                     .size_full()
                     .flex()
@@ -3401,6 +3406,7 @@ impl Render for NoteView {
                     .when_some(self.top_player(colors, cx), |view, player| {
                         view.child(player)
                     })
+                    .child(heading)
                     .child(div().flex_1().min_h_0().child(transcript))
                     .into_any_element()
             }),
