@@ -103,6 +103,9 @@ impl LocalSettingsView {
         let services = self.services.clone();
         let surface = self.surface;
         self.loading = true;
+        // Unlocked fork: "Loading…" shows only until the first panel arrives, so the
+        // one-second poll of Local models and Permissions no longer redraws the page.
+        let first_load = self.panel.is_none();
         let worker = cx
             .background_executor()
             .spawn(async move { services.load(surface, worker_request).await });
@@ -113,48 +116,48 @@ impl LocalSettingsView {
                     return;
                 }
                 this.loading = false;
-                match result.and_then(|panel| {
+                let result = result.and_then(|panel| {
                     panel.validate(&this.scope)?;
                     Ok(panel)
-                }) {
-                    Ok(panel) => {
-                        for field in panel.fields.iter() {
-                            this.fields
-                                .entry(field.id.clone())
-                                .or_insert_with(|| field.value.clone());
-                        }
-                        if this.surface == Surface::Permissions {
-                            for row in panel.rows.iter() {
-                                let status = permission_status_label(&row.detail);
-                                let changed = this
-                                    .permission_statuses
-                                    .get(row.id.as_ref())
-                                    .map(String::as_str)
-                                    != Some(status);
-                                if changed {
-                                    this.permission_statuses
-                                        .insert(row.id.to_string(), status.to_owned());
-                                    crate::telemetry::track(
-                                        "permission_resolved",
-                                        &[
-                                            ("permission", serde_json::json!(row.id.as_ref())),
-                                            ("status", serde_json::json!(status)),
-                                            ("entry_point", serde_json::json!("settings")),
-                                        ],
-                                    );
-                                }
+                });
+                if let Ok(panel) = &result {
+                    for field in panel.fields.iter() {
+                        this.fields
+                            .entry(field.id.clone())
+                            .or_insert_with(|| field.value.clone());
+                    }
+                    if this.surface == Surface::Permissions {
+                        for row in panel.rows.iter() {
+                            let status = permission_status_label(&row.detail);
+                            let changed = this
+                                .permission_statuses
+                                .get(row.id.as_ref())
+                                .map(String::as_str)
+                                != Some(status);
+                            if changed {
+                                this.permission_statuses
+                                    .insert(row.id.to_string(), status.to_owned());
+                                crate::telemetry::track(
+                                    "permission_resolved",
+                                    &[
+                                        ("permission", serde_json::json!(row.id.as_ref())),
+                                        ("status", serde_json::json!(status)),
+                                        ("entry_point", serde_json::json!("settings")),
+                                    ],
+                                );
                             }
                         }
-                        this.panel = Some(panel);
-                        this.error.clear();
                     }
-                    Err(error) => this.error = error.to_string(),
                 }
-                cx.notify();
+                if settle_load(&mut this.panel, &mut this.error, result) || first_load {
+                    cx.notify();
+                }
             });
         })
         .detach();
-        cx.notify();
+        if first_load {
+            cx.notify();
+        }
     }
 
     fn choose(&mut self, operation: Operation, cx: &mut Context<Self>) {
@@ -219,6 +222,32 @@ impl LocalSettingsView {
         })
         .detach();
         cx.notify();
+    }
+}
+
+/// Unlocked fork: applies a finished load and says whether anything visible changed. Local
+/// models and Permissions reload every second; redrawing an identical panel each time (with a
+/// "Loading…" row popping in and out) made the page flicker, so callers notify only on change.
+fn settle_load(
+    panel: &mut Option<Panel>,
+    error: &mut String,
+    result: desktop_runtime::Result<Panel>,
+) -> bool {
+    match result {
+        Ok(next) => {
+            let changed = panel.as_ref() != Some(&next) || !error.is_empty();
+            if changed {
+                *panel = Some(next);
+            }
+            error.clear();
+            changed
+        }
+        Err(failure) => {
+            let message = failure.to_string();
+            let changed = *error != message;
+            *error = message;
+            changed
+        }
     }
 }
 
@@ -416,7 +445,7 @@ impl Render for LocalSettingsView {
                         .child(self.error.clone()),
                 )
             })
-            .when(self.loading, |view| {
+            .when(self.loading && self.panel.is_none(), |view| {
                 view.child(
                     div()
                         .text_sm()
@@ -633,7 +662,63 @@ impl Render for LocalSettingsView {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use crate::platform::permissions::NOT_REQUESTED;
+    use crate::product::services::{Panel, Row, Scope};
+
+    fn panel(detail: &str) -> Panel {
+        Panel {
+            scope: Scope::default(),
+            status: "".into(),
+            rows: Arc::from(vec![Row {
+                id: "soniqo-parakeet-streaming".into(),
+                title: "Parakeet".into(),
+                detail: detail.into(),
+            }]),
+            fields: Arc::from(Vec::new()),
+            operations: Arc::from(Vec::new()),
+            permissions_ready: false,
+        }
+    }
+
+    #[test]
+    fn polling_the_same_panel_does_not_ask_for_a_redraw() {
+        let mut current = None;
+        let mut error = String::new();
+        assert!(super::settle_load(
+            &mut current,
+            &mut error,
+            Ok(panel("Not downloaded"))
+        ));
+        // The one-second poll of Local models returns an identical panel: nothing to redraw.
+        for _ in 0..3 {
+            assert!(!super::settle_load(
+                &mut current,
+                &mut error,
+                Ok(panel("Not downloaded"))
+            ));
+        }
+        assert!(super::settle_load(
+            &mut current,
+            &mut error,
+            Ok(panel("Not downloaded · Downloading 5%"))
+        ));
+        assert_eq!(
+            current.as_ref().unwrap().rows[0].detail.as_ref(),
+            "Not downloaded · Downloading 5%"
+        );
+        // A repeated failure is shown once; recovering clears it and redraws.
+        let failed = || Err(desktop_runtime::ServiceError::Failed("offline".into()));
+        assert!(super::settle_load(&mut current, &mut error, failed()));
+        assert!(!super::settle_load(&mut current, &mut error, failed()));
+        assert!(super::settle_load(
+            &mut current,
+            &mut error,
+            Ok(panel("Not downloaded · Downloading 5%"))
+        ));
+        assert!(error.is_empty());
+    }
 
     #[test]
     fn a_denied_permission_opens_system_settings_instead_of_a_prompt_that_cannot_show() {
