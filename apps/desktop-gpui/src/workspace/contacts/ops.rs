@@ -180,6 +180,14 @@ async fn run(conn: &mut SqliteConnection, write: Write, now: &str) -> Result<()>
             db::soft_delete_contact(conn, kind.table(), &id, now)
                 .await
                 .map_err(failure)?;
+            // Unlocked fork: a deleted person's voice is forgotten with them.
+            if kind == Kind::Human {
+                sqlx::query("DELETE FROM contact_voiceprints WHERE human_id = ?")
+                    .bind(&id)
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(failure)?;
+            }
         }
         Write::Avatar(kind, id, avatar) => {
             db::update_contact_avatar(conn, kind.table(), avatar.as_deref(), &id, now)
@@ -346,6 +354,18 @@ async fn merge(
         .await
         .map_err(failure)?;
     reassign_speakers(conn, primary_id, &primary.name, duplicate_id, now).await?;
+    // Unlocked fork: the kept contact keeps its own voiceprint, else takes the duplicate's.
+    sqlx::query("UPDATE OR IGNORE contact_voiceprints SET human_id = ? WHERE human_id = ?")
+        .bind(primary_id)
+        .bind(duplicate_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(failure)?;
+    sqlx::query("DELETE FROM contact_voiceprints WHERE human_id = ?")
+        .bind(duplicate_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(failure)?;
     db::update_merged_human(
         conn,
         &merge_text(&primary.job_title, &other.job_title),

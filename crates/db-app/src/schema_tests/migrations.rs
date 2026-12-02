@@ -149,6 +149,7 @@ async fn migrations_apply_cleanly() {
             "chat_messages",
             "cloudsync_session_evictions",
             "cloudsync_writable_workspaces",
+            "contact_voiceprints",
             "daily_notes",
             "e2ee_apply_guard",
             "e2ee_ciphertext_archive",

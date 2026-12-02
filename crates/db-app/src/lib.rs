@@ -623,6 +623,11 @@ pub const APP_MIGRATION_STEPS: &[anlg_db_migrate::MigrationStep] = &[
         scope: anlg_db_migrate::MigrationScope::Plain,
         sql: include_str!("../migrations/20261117120500_local_meeting_notice_claims.sql"),
     },
+    anlg_db_migrate::MigrationStep {
+        id: "20261202120000_contact_voiceprints",
+        scope: anlg_db_migrate::MigrationScope::Plain,
+        sql: include_str!("../migrations/20261202120000_contact_voiceprints.sql"),
+    },
 ];
 
 pub fn schema() -> anlg_db_migrate::DbSchema {

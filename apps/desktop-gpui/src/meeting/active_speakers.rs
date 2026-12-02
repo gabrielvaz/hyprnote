@@ -23,6 +23,7 @@ use std::{
 
 use anlg_listener2_core::{
     IdentificationSource, ShownSpeakers, SpeakerIdentification, SpeakerIdentificationHints,
+    StoredVoiceprint, VOICEPRINT_MODEL,
 };
 use anlg_transcript::active_speakers::{
     ActiveSpeakerTimeline, ClusterWord, REMOTE_CHANNEL, name_key, name_remote_clusters,
@@ -39,6 +40,10 @@ const METADATA_KEY: &str = "meeting_active_speakers";
 const SOURCE: &str = "meeting_active_speaker";
 /// Unlocked fork: a remote voice named by a contact's stored voiceprint.
 const VOICEPRINT_SOURCE: &str = "meeting_voiceprint";
+/// Stored voiceprints sent with one transcription, the note's participants first.
+const MAX_STORED_VOICEPRINTS: i64 = 200;
+/// A stored voiceprint averages about this many recent meetings; older ones fade.
+const VOICEPRINT_MEMORY: i64 = 20;
 const HINT_SUFFIX: &str = ":automatic_speaker_assignment:active_speaker";
 /// Transcript start times before this are not wall-clock epoch milliseconds (imports use 0).
 const MIN_EPOCH_MS: i64 = 1_000_000_000_000;
@@ -210,7 +215,8 @@ pub async fn identification_hints(
                 Some(timeline) => recording_start(&services, &id, timeline).await?,
                 None => 0,
             };
-            Ok(build_hints(timeline.as_ref(), start))
+            let voiceprints = stored_voiceprints(&services, &id).await?;
+            Ok(build_hints(timeline.as_ref(), start, voiceprints))
         })
         .ok()?
         .receive()
@@ -248,8 +254,12 @@ async fn recording_start(
 fn build_hints(
     timeline: Option<&ActiveSpeakerTimeline>,
     start_ms: i64,
+    voiceprints: Vec<StoredVoiceprint>,
 ) -> Option<SpeakerIdentificationHints> {
-    let mut hints = SpeakerIdentificationHints::default();
+    let mut hints = SpeakerIdentificationHints {
+        voiceprints,
+        ..Default::default()
+    };
     if let Some(timeline) = timeline {
         let excluded: HashSet<String> = timeline
             .excluded_names
@@ -273,6 +283,116 @@ fn build_hints(
             .collect();
     }
     (!hints.is_empty()).then_some(hints)
+}
+
+/// Voiceprints stored on the workspace's contacts, never the user's own, nor anyone removed from
+/// this note; the note's participants are marked so they are matched first.
+async fn stored_voiceprints(
+    services: &Services,
+    session: &SessionId,
+) -> Result<Vec<StoredVoiceprint>> {
+    let rows = services
+        .executor
+        .execute(
+            format!(
+                "SELECT h.id AS human_id, h.name, v.embedding_json, EXISTS (SELECT 1 FROM session_participants p WHERE p.session_id = s.id AND p.human_id = h.id AND p.deleted_at IS NULL) AS participant FROM sessions s JOIN humans h ON h.workspace_id = s.workspace_id AND h.deleted_at IS NULL JOIN contact_voiceprints v ON v.human_id = h.id AND v.model = ? WHERE s.id = ? AND s.deleted_at IS NULL AND h.id IS NOT ({}) AND NOT EXISTS (SELECT 1 FROM session_participants p WHERE p.session_id = s.id AND p.human_id = h.id AND p.deleted_at IS NULL AND p.source = 'excluded') ORDER BY participant DESC, v.updated_at DESC LIMIT ?",
+                store::SELF_ID_SQL
+            ),
+            vec![
+                json!(VOICEPRINT_MODEL),
+                json!(session),
+                json!(MAX_STORED_VOICEPRINTS),
+            ],
+        )
+        .await
+        .map_err(failure)?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            Some(StoredVoiceprint {
+                human_id: row["human_id"].as_str()?.to_owned(),
+                name: row["name"].as_str().unwrap_or_default().to_owned(),
+                embedding: serde_json::from_str(row["embedding_json"].as_str()?).ok()?,
+                participant: row["participant"].as_i64() == Some(1),
+            })
+        })
+        .filter(|voiceprint| voiceprint.embedding.len() == VOICEPRINT_DIMENSION)
+        .collect())
+}
+
+/// WeSpeaker's embedding size: a stored row of any other length is from another model.
+const VOICEPRINT_DIMENSION: usize = 256;
+
+/// The running average after one more meeting: `stored` (from `count` meetings, the oldest
+/// fading once past [`VOICEPRINT_MEMORY`]) moved towards this meeting's `heard`, as a unit vector.
+fn updated_voiceprint(stored: Option<(&[f32], i64)>, heard: &[f32]) -> Option<Vec<f32>> {
+    let unit = |vector: &[f32]| {
+        let norm = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
+        (norm > 1e-6 && vector.iter().all(|value| value.is_finite())).then(|| {
+            vector
+                .iter()
+                .map(|value| value / norm)
+                .collect::<Vec<f32>>()
+        })
+    };
+    let heard = unit(heard)?;
+    let Some((stored, count)) = stored.filter(|(stored, _)| stored.len() == heard.len()) else {
+        return Some(heard);
+    };
+    let Some(stored) = unit(stored) else {
+        return Some(heard);
+    };
+    let weight = count.clamp(1, VOICEPRINT_MEMORY) as f32;
+    unit(
+        &stored
+            .iter()
+            .zip(&heard)
+            .map(|(old, new)| old * weight + new)
+            .collect::<Vec<f32>>(),
+    )
+}
+
+/// Adds this meeting's voiceprint to the contact's stored one (the upsert joins `statements`).
+async fn learn_voiceprint(
+    services: &Services,
+    human_id: &str,
+    voiceprint: &anlg_listener2_core::MeetingVoiceprint,
+    statements: &mut Vec<anlg_db_execute::TransactionStatement>,
+) -> Result<()> {
+    let rows = services
+        .executor
+        .execute(
+            "SELECT embedding_json, sample_count FROM contact_voiceprints WHERE human_id = ? AND model = ?".into(),
+            vec![json!(human_id), json!(VOICEPRINT_MODEL)],
+        )
+        .await
+        .map_err(failure)?;
+    let stored: Option<(Vec<f32>, i64)> = rows.first().and_then(|row| {
+        Some((
+            serde_json::from_str(row["embedding_json"].as_str()?).ok()?,
+            row["sample_count"].as_i64().unwrap_or(0),
+        ))
+    });
+    let Some(embedding) = updated_voiceprint(
+        stored
+            .as_ref()
+            .map(|(embedding, count)| (embedding.as_slice(), *count)),
+        &voiceprint.embedding,
+    ) else {
+        return Ok(());
+    };
+    // A row from another model is replaced, not averaged with.
+    statements.push(statement(
+        "INSERT INTO contact_voiceprints (human_id, model, embedding_json, sample_count, seconds, updated_at) VALUES (?, ?, ?, 1, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ON CONFLICT(human_id) DO UPDATE SET embedding_json = excluded.embedding_json, sample_count = CASE WHEN contact_voiceprints.model = excluded.model THEN contact_voiceprints.sample_count + 1 ELSE 1 END, seconds = CASE WHEN contact_voiceprints.model = excluded.model THEN contact_voiceprints.seconds + excluded.seconds ELSE excluded.seconds END, model = excluded.model, updated_at = excluded.updated_at",
+        vec![
+            json!(human_id),
+            json!(VOICEPRINT_MODEL),
+            json!(serde_json::to_string(&embedding).map_err(failure)?),
+            json!(f64::from(voiceprint.seconds.max(0.0))),
+        ],
+        None,
+    ));
+    Ok(())
 }
 
 /// Who a remote voice is.
@@ -389,6 +509,17 @@ async fn name_once(
                 Who::Human(id) => resolve_contact(services, session, id, &mut statements).await?,
             };
             humans.insert(key, human);
+        }
+    }
+
+    // Unlocked fork: each person this meeting identified by voice teaches their contact that
+    // voice. resolve_human never returns the user's own contact.
+    for voiceprint in identification
+        .map(|identification| identification.voiceprints.as_slice())
+        .unwrap_or_default()
+    {
+        if let Some(Some(human_id)) = humans.get(&name_key(&voiceprint.name)) {
+            learn_voiceprint(services, human_id, voiceprint, &mut statements).await?;
         }
     }
 
@@ -807,14 +938,171 @@ mod tests {
         timeline.record(14_000, &["Bruno".to_string()]);
         timeline.record(18_000, &[]);
 
-        let hints = build_hints(Some(&timeline), 9_000).unwrap();
+        let hints = build_hints(Some(&timeline), 9_000, Vec::new()).unwrap();
 
         // The user's own lit tile is not a remote name.
         assert_eq!(hints.timeline[0].names, vec!["Ana".to_string()]);
         assert_eq!(hints.timeline[0].start_ms, 1_000);
         assert_eq!(hints.timeline[1].names, vec!["Bruno".to_string()]);
         assert_eq!(hints.timeline[1].start_ms, 5_000);
-        assert!(build_hints(None, 0).is_none());
+        assert!(build_hints(None, 0, Vec::new()).is_none());
+    }
+
+    async fn db_rows(runtime: &RuntimeHandle, sql: &str) -> Vec<Value> {
+        let sql = sql.to_owned();
+        runtime
+            .submit(move |services| async move {
+                services
+                    .executor
+                    .execute(sql, vec![])
+                    .await
+                    .map_err(failure)
+            })
+            .unwrap()
+            .receive()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn contact_voiceprints_are_learned_matched_and_forgotten_with_the_contact() {
+        let directory = tempfile::tempdir().unwrap();
+        let (runtime, ready) = RuntimeHandle::start(desktop_runtime::Profile {
+            database: directory.path().join("voices.sqlite"),
+        })
+        .unwrap();
+        ready.receive().await.unwrap();
+        let me = runtime
+            .submit(|services| async move {
+                crate::workspace::contacts::me::ensure(services.db.pool()).await
+            })
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        let print = |value: f32| {
+            let mut embedding = vec![0.0f32; VOICEPRINT_DIMENSION];
+            embedding[0] = value;
+            serde_json::to_string(&embedding).unwrap()
+        };
+        db_rows(
+            &runtime,
+            &format!(
+                "INSERT INTO sessions (id, owner_user_id, title) VALUES ('s', 'owner', 'Call');
+                 INSERT INTO humans (id, owner_user_id, name) VALUES ('ana', 'owner', 'Ana'), ('bruno', 'owner', 'Bruno'), ('carla', 'owner', 'Carla'), ('gone', 'owner', 'Gone');
+                 UPDATE humans SET deleted_at = 'now' WHERE id = 'gone';
+                 INSERT INTO session_participants (id, owner_user_id, session_id, human_id, display_name, source) VALUES ('p1', 'owner', 's', 'ana', 'Ana', 'manual'), ('p2', 'owner', 's', 'carla', 'Carla', 'excluded');
+                 INSERT INTO contact_voiceprints (human_id, model, embedding_json, sample_count) VALUES ('ana', '{VOICEPRINT_MODEL}', '{0}', 1), ('bruno', '{VOICEPRINT_MODEL}', '{0}', 1), ('carla', '{VOICEPRINT_MODEL}', '{0}', 1), ('gone', '{VOICEPRINT_MODEL}', '{0}', 1), ('{me}', '{VOICEPRINT_MODEL}', '{0}', 1), ('old', 'another-model', '{0}', 1);",
+                print(1.0)
+            ),
+        )
+        .await;
+
+        let session = SessionId("s".into());
+        let id = session.clone();
+        let loaded = runtime
+            .submit(move |services| async move { stored_voiceprints(&services, &id).await })
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        // The note's participant first; never the user, a removed participant or a deleted contact.
+        assert_eq!(
+            loaded
+                .iter()
+                .map(|voiceprint| (voiceprint.human_id.as_str(), voiceprint.participant))
+                .collect::<Vec<_>>(),
+            vec![("ana", true), ("bruno", false)]
+        );
+
+        let heard = anlg_listener2_core::MeetingVoiceprint {
+            name: "Ana".into(),
+            embedding: serde_json::from_str(&print(1.0)).unwrap(),
+            seconds: 6.5,
+            spans: 3,
+        };
+        runtime
+            .submit(move |services| async move {
+                let mut statements = Vec::new();
+                learn_voiceprint(&services, "ana", &heard, &mut statements).await?;
+                learn_voiceprint(&services, "bruno-new", &heard, &mut statements).await?;
+                commit(&services, statements).await
+            })
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        let learned = db_rows(
+            &runtime,
+            "SELECT human_id, sample_count, seconds FROM contact_voiceprints WHERE human_id IN ('ana', 'bruno-new') ORDER BY human_id",
+        )
+        .await;
+        assert_eq!(learned[0]["sample_count"], 2);
+        assert_eq!(learned[0]["seconds"], 6.5);
+        assert_eq!(learned[1]["sample_count"], 1);
+
+        runtime
+            .submit(|services| async move {
+                crate::workspace::contacts::ops::apply(
+                    services.db.pool(),
+                    crate::workspace::contacts::ops::Write::Delete(
+                        crate::workspace::contacts::ops::Kind::Human,
+                        "ana".into(),
+                    ),
+                )
+                .await
+            })
+            .unwrap()
+            .receive()
+            .await
+            .unwrap();
+        assert!(
+            db_rows(
+                &runtime,
+                "SELECT 1 FROM contact_voiceprints WHERE human_id = 'ana'"
+            )
+            .await
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn stored_voiceprints_alone_are_worth_sending() {
+        let stored = StoredVoiceprint {
+            human_id: "h".into(),
+            name: "Ana".into(),
+            embedding: vec![1.0; VOICEPRINT_DIMENSION],
+            participant: true,
+        };
+        let hints = build_hints(None, 0, vec![stored.clone()]).unwrap();
+        assert!(hints.timeline.is_empty());
+        assert_eq!(hints.voiceprints, vec![stored]);
+    }
+
+    #[test]
+    fn a_contact_voiceprint_is_a_running_average_that_slowly_follows_the_voice() {
+        let close =
+            |left: &[f32], right: &[f32]| left.iter().zip(right).all(|(a, b)| (a - b).abs() < 1e-4);
+        // The first meeting is the voiceprint.
+        assert!(close(
+            &updated_voiceprint(None, &[3.0, 4.0]).unwrap(),
+            &[0.6, 0.8]
+        ));
+        // After one earlier meeting, both count the same.
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        assert!(close(
+            &updated_voiceprint(Some((&[1.0, 0.0], 1)), &[0.0, 1.0]).unwrap(),
+            &[half, half]
+        ));
+        // A long history moves little, but never stops moving.
+        let settled = updated_voiceprint(Some((&[1.0, 0.0], 500)), &[0.0, 1.0]).unwrap();
+        assert!(settled[1] > 0.04 && settled[1] < 0.06);
+        // A print from another model is replaced; silence teaches nothing.
+        assert!(close(
+            &updated_voiceprint(Some((&[1.0, 0.0, 0.0], 3)), &[0.0, 2.0]).unwrap(),
+            &[0.0, 1.0]
+        ));
+        assert!(updated_voiceprint(None, &[0.0, 0.0]).is_none());
     }
 
     #[test]
