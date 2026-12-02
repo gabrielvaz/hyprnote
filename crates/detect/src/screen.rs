@@ -4,6 +4,11 @@ use image::{DynamicImage, RgbImage, RgbaImage, imageops::FilterType};
 
 use crate::MeetingAccessibilityInspection;
 
+// Unlocked fork: who a Teams call shows speaking, read from its window.
+mod ocr;
+mod speaking_tiles;
+pub use speaking_tiles::*;
+
 const SIGNATURE_WIDTH: u32 = 64;
 const SIGNATURE_HEIGHT: u32 = 36;
 const MAX_CAPTURE_WIDTH: u32 = 1920;

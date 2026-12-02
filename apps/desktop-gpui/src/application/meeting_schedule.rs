@@ -27,6 +27,7 @@ use crate::{
             capture::{self, ChatState, Consent, Delivery},
             records,
         },
+        screen_speakers::{self, ScreenSpeakerTrigger},
     },
     platform::notifications::Action,
     product::settings::Snapshot,
@@ -34,6 +35,8 @@ use crate::{
 };
 
 const MAX_DISCLOSED: usize = 256;
+
+type SharedTrigger = Arc<std::sync::Mutex<ScreenSpeakerTrigger>>;
 const CALENDAR_SYNC_EVERY: Duration = Duration::from_secs(60);
 const READ_RETRY: Duration = Duration::from_millis(500);
 const READ_RETRY_MAX: Duration = Duration::from_secs(30);
@@ -644,11 +647,16 @@ impl ApplicationView {
         let Some(apps) = self.meeting_apps(cx) else {
             return;
         };
+        // Unlocked fork: when a Teams window is read for who speaks, shared by the two loops.
+        let trigger = Arc::new(std::sync::Mutex::new(ScreenSpeakerTrigger::new(
+            std::time::Instant::now(),
+        )));
         let tasks = vec![
             self.capture_chat(session.clone(), apps.clone(), cx),
             self.capture_screens(session.clone(), apps.clone(), cx),
             self.provisional_title(session.clone(), apps.clone(), cx),
-            self.capture_active_speakers(session.clone(), apps.clone(), cx),
+            self.capture_active_speakers(session.clone(), apps.clone(), trigger.clone(), cx),
+            self.capture_screen_speakers(session.clone(), apps.clone(), trigger, cx),
         ];
         self.schedule.capture = Some((session.clone(), tasks));
         if self.schedule.flag("consent_auto_send_chat", false)
@@ -732,6 +740,7 @@ impl ApplicationView {
         &mut self,
         session: SessionId,
         apps: Arc<dyn MeetingApps>,
+        trigger: SharedTrigger,
         cx: &mut Context<Self>,
     ) -> Task<()> {
         use crate::meeting::active_speakers;
@@ -763,6 +772,19 @@ impl ApplicationView {
                             names.extend(call.names);
                             selves.extend(call.self_names);
                         }
+                        // Unlocked fork: accessibility first; else who the Teams window showed
+                        // speaking in the current remote turn (`capture_screen_speakers`).
+                        let mut trigger =
+                            trigger.lock().unwrap_or_else(|poison| poison.into_inner());
+                        if !names.is_empty() {
+                            trigger.accessibility_named(std::time::Instant::now());
+                        } else if !trigger.current_names().is_empty() {
+                            names.extend(trigger.current_names().iter().cloned());
+                            platform.get_or_insert_with(|| {
+                                records::platform_key(&apps::MeetingPlatform::MicrosoftTeams)
+                            });
+                        }
+                        drop(trigger);
                         if active_speakers::record(&session, now_ms(), platform, &names, &selves) {
                             tracing::info!(
                                 "meeting app shows the active speaker; naming remote voices"
@@ -783,6 +805,60 @@ impl ApplicationView {
                 }
                 cx.background_executor()
                     .timer(active_speakers::SAMPLE_INTERVAL)
+                    .await;
+            }
+        })
+    }
+
+    /// Unlocked fork: for a Teams call accessibility names nobody in, reads the call window
+    /// shortly after each remote talk-turn starts (the system-audio level the recorder reports),
+    /// backing off once only well-known voices keep showing (`meeting::screen_speakers`). The
+    /// names found stand for the turn in `capture_active_speakers`; captures stay in memory.
+    fn capture_screen_speakers(
+        &mut self,
+        session: SessionId,
+        apps: Arc<dyn MeetingApps>,
+        trigger: SharedTrigger,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let Some(capture) = self
+            .services
+            .as_ref()
+            .map(|services| services.capture.clone())
+        else {
+            return Task::ready(());
+        };
+        cx.spawn(async move |this, cx| {
+            loop {
+                if this.update(cx, |_, _| ()).is_err() {
+                    return;
+                }
+                let level = capture.speaker_level(&session);
+                let due = trigger
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .tick(std::time::Instant::now(), level);
+                if due && !apps.screen_recording_denied() {
+                    match apps.teams_screen_speakers().await {
+                        Ok(Some(call)) => {
+                            tracing::debug!(names = ?call.names, "teams window shows speaking");
+                            trigger
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .observed(std::time::Instant::now(), &call.names);
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            tracing::debug!(%error, "failed to read the teams window");
+                            trigger
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .observed(std::time::Instant::now(), &[]);
+                        }
+                    }
+                }
+                cx.background_executor()
+                    .timer(screen_speakers::POLL_INTERVAL)
                     .await;
             }
         })

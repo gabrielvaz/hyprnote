@@ -10,7 +10,7 @@ language = []
 list = []
 zoom = []
 sleep = []
-screen = ["dep:xcap", "dep:image", "dep:objc2-core-graphics"]
+screen = ["dep:xcap", "dep:image", "dep:objc2-core-graphics", "dep:objc2-vision"]
 
 [dependencies]
 sysinfo = { workspace = true }
@@ -26,7 +26,7 @@ sys-locale = { workspace = true }
 
 anlg-language = { workspace = true }
 
-image = { workspace = true, features = ["jpeg"], optional = true }
+image = { workspace = true, features = ["jpeg", "png"], optional = true }
 
 [target."cfg(target_os = \"macos\")".dependencies]
 anlg-bundle = { workspace = true }
@@ -42,12 +42,18 @@ objc2 = { workspace = true }
 objc2-core-foundation = { workspace = true }
 # Unlocked fork: capturing a presented display without Anarlog's own windows.
 objc2-core-graphics = { workspace = true, optional = true }
+# Unlocked fork: reading the name on the Teams tile shown speaking.
+objc2-vision = { workspace = true, optional = true, features = ["std", "objc2-core-foundation", "VNRequest", "VNRequestHandler", "VNRecognizeTextRequest", "VNObservation", "VNTypes"] }
 objc2-application-services = { workspace = true }
 macos-accessibility-client = { workspace = true }
 
 [[example]]
 name = "detector"
 required-features = ["mic", "list", "zoom", "sleep", "language"]
+
+[[example]]
+name = "teams_tile_probe"
+required-features = ["screen"]
 
 # xcap's Linux backend links libgbm/EGL/PipeWire; Linux capture is not supported yet.
 [target."cfg(any(target_os = \"macos\", target_os = \"windows\"))".dependencies]

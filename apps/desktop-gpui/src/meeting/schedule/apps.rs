@@ -54,6 +54,12 @@ pub trait MeetingApps: Send + Sync {
     fn active_speakers(&self) -> Reply<Vec<anlg_detect::MeetingActiveSpeakers>> {
         ready(Ok(Vec::new())).boxed()
     }
+    /// Unlocked fork: who a Teams call holding the microphone shows speaking, read from its
+    /// window (the outlined tiles' name labels) for when accessibility names nobody. `None`
+    /// when no Teams call holds the microphone. The capture stays in memory and is dropped.
+    fn teams_screen_speakers(&self) -> Reply<Option<anlg_detect::MeetingActiveSpeakers>> {
+        ready(Ok(None)).boxed()
+    }
     fn screen_recording_denied(&self) -> bool;
     fn open_url(&self, url: &str) -> Result<(), String>;
 }
@@ -354,6 +360,10 @@ impl DetectMeetingApps {
     }
 }
 
+fn is_teams(id: &str) -> bool {
+    id.contains("com.microsoft.teams")
+}
+
 fn mic_apps() -> Result<Vec<MicApp>, String> {
     anlg_detect::list_mic_using_apps()
         .map(|apps| {
@@ -405,6 +415,36 @@ impl MeetingApps for DetectMeetingApps {
         self.run(|| {
             let ids: Vec<String> = mic_apps()?.into_iter().map(|app| app.id).collect();
             Ok(anlg_detect::inspect_meeting_active_speakers(&ids))
+        })
+    }
+
+    fn teams_screen_speakers(&self) -> Reply<Option<anlg_detect::MeetingActiveSpeakers>> {
+        self.run(|| {
+            let Some(teams) = mic_apps()?.into_iter().find(|app| is_teams(&app.id)) else {
+                return Ok(None);
+            };
+            // Find the call window the way `capture_screen` does: the process accessibility
+            // inspected (it reports the pid even when not trusted), else Teams' windows by name.
+            let inspection = anlg_detect::inspect_meeting_accessibility()
+                .into_iter()
+                .filter(|inspection| is_teams(&inspection.app.id))
+                .max_by_key(|inspection| {
+                    (inspection.active_call, inspection.window_title.is_some())
+                });
+            let names = match &inspection {
+                Some(inspection) => anlg_detect::speaking_names_from_window(
+                    inspection.pid,
+                    inspection.window_title.as_deref(),
+                )
+                .or_else(|_| anlg_detect::speaking_names_from_app(&teams.name)),
+                None => anlg_detect::speaking_names_from_app(&teams.name),
+            }?;
+            Ok(Some(anlg_detect::MeetingActiveSpeakers {
+                app_id: teams.id,
+                platform: MeetingPlatform::MicrosoftTeams,
+                names,
+                self_names: Vec::new(),
+            }))
         })
     }
 

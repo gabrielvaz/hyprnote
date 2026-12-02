@@ -22,6 +22,7 @@ pub mod provider;
 pub mod recovery;
 pub mod retention;
 pub mod schedule;
+pub mod screen_speakers;
 pub mod store;
 pub mod subscription;
 #[cfg(test)]

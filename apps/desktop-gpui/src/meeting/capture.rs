@@ -715,6 +715,20 @@ impl CaptureService {
             )
     }
 
+    /// Unlocked fork: the system-audio (remote) channel's level, 0–1000 over -60–0 dBFS, while
+    /// `session` is listening; 0 otherwise. Cheap enough to poll every 100 ms.
+    pub fn speaker_level(&self, session: &SessionId) -> u16 {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if state.session.as_ref() == Some(session) && state.phase == Phase::Listening {
+            state.amplitude.1
+        } else {
+            0
+        }
+    }
+
     pub fn take_update(&self, after: u64) -> CaptureUpdate {
         let mut state = self
             .state
