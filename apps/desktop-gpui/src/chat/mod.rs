@@ -1666,8 +1666,8 @@ impl QuickAsk {
         match (self, pt) {
             (QuickAsk::MakeMeSmart, true) => "## Pedido atual: \"Me deixe por dentro\"\n\nO usuário quer entrar na conversa da reunião com segurança. Com base na transcrição e nos memos, responda em português, curto e escaneável:\n\n1. **Contexto em 2 frases**: do que a reunião trata e em que ponto a conversa está agora.\n2. **Conceitos e termos**: até 5 termos, siglas, nomes ou números citados que o usuário precisa entender, cada um explicado em uma linha.\n3. **Pontos de vista**: quem defende o quê, quando houver posições diferentes.\n4. **Uma contribuição inteligente**: um comentário concreto que o usuário poderia fazer agora, ligado ao que acabou de ser dito.\n\nNão invente fatos que não estejam na transcrição; se precisar de conhecimento geral para explicar um termo, deixe claro que é contexto geral. Dê mais peso aos últimos minutos.".to_owned(),
             (QuickAsk::MakeMeSmart, false) => "## Current request: \"Make me smart\"\n\nThe user wants to join the meeting's conversation with confidence. Using the transcript and memos, answer short and scannable:\n\n1. **Context in 2 sentences**: what the meeting is about and where the conversation is right now.\n2. **Concepts and terms**: up to 5 terms, acronyms, names or numbers mentioned that the user needs to understand, one line each.\n3. **Points of view**: who argues what, when there are different positions.\n4. **One smart contribution**: a concrete comment the user could make now, tied to what was just said.\n\nDo not invent facts that are not in the transcript; when you need general knowledge to explain a term, say it is general context. Weigh the last few minutes most.".to_owned(),
-            (QuickAsk::SuggestQuestions, true) => "## Pedido atual: \"Sugira perguntas\"\n\nSugira de 3 a 5 perguntas que o usuário poderia fazer agora na reunião, em português. Para cada uma, escreva a pergunta pronta para falar em voz alta e, abaixo, em uma linha curta, por que ela importa. Priorize: pontos que ficaram vagos, decisões sem responsável ou prazo, números ou premissas sem fonte, riscos não discutidos e próximos passos. Baseie-se principalmente nos últimos minutos da transcrição, não repita perguntas que já foram respondidas e evite perguntas genéricas.".to_owned(),
-            (QuickAsk::SuggestQuestions, false) => "## Current request: \"Suggest questions\"\n\nSuggest 3 to 5 questions the user could ask in the meeting right now. For each, write the question ready to say out loud and, below it, one short line on why it matters. Prioritize: points left vague, decisions without an owner or date, numbers or assumptions without a source, risks not discussed, and next steps. Base them mainly on the last few minutes of the transcript, do not repeat questions already answered, and avoid generic questions.".to_owned(),
+            (QuickAsk::SuggestQuestions, true) => "## Pedido atual: \"Sugira perguntas\"\n\nSugira de 3 a 5 perguntas que o usuário poderia fazer agora às outras pessoas da reunião, em português. Nunca dirija uma pergunta ao próprio usuário. Para cada uma, escreva a pergunta pronta para falar em voz alta e, abaixo, em uma linha curta, por que ela importa. Priorize: pontos que ficaram vagos, decisões sem responsável ou prazo, números ou premissas sem fonte, riscos não discutidos e próximos passos. Baseie-se principalmente nos últimos minutos da transcrição, não repita perguntas que já foram respondidas e evite perguntas genéricas.".to_owned(),
+            (QuickAsk::SuggestQuestions, false) => "## Current request: \"Suggest questions\"\n\nSuggest 3 to 5 questions the user could ask the other people in the meeting right now. Never address a question to the user themselves. For each, write the question ready to say out loud and, below it, one short line on why it matters. Prioritize: points left vague, decisions without an owner or date, numbers or assumptions without a source, risks not discussed, and next steps. Base them mainly on the last few minutes of the transcript, do not repeat questions already answered, and avoid generic questions.".to_owned(),
         }
     }
 }
@@ -1842,6 +1842,21 @@ impl MissedWindow {
     }
 }
 
+/// Unlocked fork: tells the model who "the user" is. Their microphone is labelled with this
+/// name in transcripts, so without it the model may address the user as a third person.
+fn identity_block(name: Option<&str>, pt: bool) -> Option<String> {
+    let name = name.map(str::trim).filter(|name| !name.is_empty())?;
+    Some(if pt {
+        format!(
+            "## Quem é o usuário\n\nO usuário que está conversando com você é {name}. Na transcrição, as falas marcadas como {name} são dele. Fale com ele na segunda pessoa e nunca o trate como outro participante: perguntas, sugestões e tarefas que você propuser são para ele fazer ou dirigir às outras pessoas, nunca perguntas para o próprio {name}."
+        )
+    } else {
+        format!(
+            "## Who the user is\n\nThe user talking to you is {name}. In the transcript, lines labelled {name} are theirs. Address them in the second person and never treat them as another participant: questions, suggestions and tasks you propose are for them to ask or direct at the other people, never questions for {name}."
+        )
+    })
+}
+
 fn system_prompt(
     services: AiViewServices,
     runtime: RuntimeHandle,
@@ -1854,7 +1869,7 @@ fn system_prompt(
         let settings = crate::meeting::config::preferences(&services.ai.runtime).await?;
         let language = Some(settings.text("ai_language")).filter(|language| !language.is_empty());
         let system = anlg_template_app::render(anlg_template_app::Template::ChatSystem(
-            anlg_template_app::ChatSystem { language },
+            anlg_template_app::ChatSystem { language: language.clone() },
         ))
         .map_err(failure)?;
         let sessions = refs
@@ -1864,6 +1879,25 @@ fn system_prompt(
             .filter(|session| Some(session) != current.as_ref())
             .collect::<Vec<_>>();
         let mut blocks = vec![system.clone()];
+        // Unlocked fork: who the user is, so answers never treat them as another participant.
+        let me = runtime
+            .read(CancellationToken::new(), |services| async move {
+                services
+                    .executor
+                    .execute(crate::workspace::contacts::me::SELF_NAME_SQL.into(), vec![])
+                    .await
+                    .map_err(failure)
+            })?
+            .receive()
+            .await
+            .ok()
+            .and_then(|rows| rows.first()?["name"].as_str().map(str::to_owned));
+        if let Some(block) = identity_block(
+            me.as_deref(),
+            MissedWindow::portuguese(language.as_deref().unwrap_or_default()),
+        ) {
+            blocks.push(block);
+        }
         let current = current.map(|session| {
             let purpose = match live {
                 Some(live) => ContextPurpose::Live(live),
@@ -1915,6 +1949,17 @@ fn system_prompt(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_prompt_names_the_user_only_when_known() {
+        assert_eq!(super::identity_block(None, true), None);
+        assert_eq!(super::identity_block(Some("  "), false), None);
+        let block = super::identity_block(Some("Gabriel"), true).unwrap();
+        assert!(block.contains("O usuário que está conversando com você é Gabriel"));
+        assert!(super::identity_block(Some("Gabriel"), false)
+            .unwrap()
+            .contains("never questions for Gabriel"));
+    }
+
 
     #[test]
     fn quick_asks_send_their_label_with_instructions_in_the_ai_language() {
