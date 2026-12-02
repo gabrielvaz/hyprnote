@@ -338,12 +338,16 @@ pub fn overlay(
                     .pb(px(12.) + lift)
                     .children(dialog)
                     .child(
+                        // Unlocked fork: the bar blocks clicks, so pressing it never also opens
+                        // the screenshot or text under it.
                         div()
+                            .id("chat-floating-bar")
                             .w_full()
                             .max_w(max_width)
                             .flex()
                             .items_center()
                             .gap(px(8.))
+                            .occlude()
                             .children(record_button)
                             .child(
                                 div()
