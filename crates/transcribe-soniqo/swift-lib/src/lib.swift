@@ -462,6 +462,9 @@ private func encodeDiarizationJSON(_ result: DiarizationResult?, error: String? 
       ] as [String: Any]
     } ?? [],
     "numSpeakers": result?.numSpeakers ?? 0,
+    "speakerEmbeddings": result?.speakerEmbeddings.map { embedding in
+      embedding.map { $0.isFinite ? Double($0) : 0 }
+    } ?? [],
   ]
   if let error {
     payload["error"] = error
@@ -469,6 +472,36 @@ private func encodeDiarizationJSON(_ result: DiarizationResult?, error: String? 
     payload["error"] = NSNull()
   }
   return encodeJSONObject(payload)
+}
+
+private struct SpeakerBoundsPayload: Decodable {
+  var exact: Int?
+  var minimum: Int?
+  var maximum: Int?
+}
+
+private func parseSpeakerBounds(_ raw: String) throws -> Community1SpeakerBounds {
+  let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+  if let exact = Int(trimmed) {
+    guard exact >= 1 else {
+      throw SoniqoBridgeError.message("Soniqo diarization needs at least one speaker.")
+    }
+    return Community1SpeakerBounds(exact: exact)
+  }
+  guard let data = trimmed.data(using: .utf8),
+    let payload = try? JSONDecoder().decode(SpeakerBoundsPayload.self, from: data)
+  else {
+    throw SoniqoBridgeError.message("Invalid Soniqo diarization speaker bounds.")
+  }
+  if let exact = payload.exact {
+    guard exact >= 1 else {
+      throw SoniqoBridgeError.message("Soniqo diarization needs at least one speaker.")
+    }
+    return Community1SpeakerBounds(exact: exact)
+  }
+  let minimum = max(1, payload.minimum ?? 1)
+  let maximum = payload.maximum.map { max(minimum, $0) }
+  return Community1SpeakerBounds(exact: nil, minimum: minimum, maximum: maximum)
 }
 
 private func waitForValue<T>(_ operation: @escaping () async -> T) -> T {
@@ -842,14 +875,15 @@ private actor SoniqoBridge {
     }
   }
 
-  func diarizeAudioJSON(modelId: String, samplesData: Data, exactSpeakers: String) async -> String {
+  /// `speakerBounds` is either a bare integer (an exact count, the original contract) or a JSON
+  /// object `{"exact": n?, "minimum": n?, "maximum": n?}`; an empty object lets Community-1 infer
+  /// the count on its own.
+  func diarizeAudioJSON(modelId: String, samplesData: Data, speakerBounds: String) async -> String {
     do {
       guard let kind = SpeechModelKind.resolve(modelId) else {
         throw SoniqoBridgeError.message("Unsupported Soniqo model: \(modelId)")
       }
-      guard let speakerCount = Int(exactSpeakers), speakerCount >= 2 else {
-        throw SoniqoBridgeError.message("Soniqo diarization requires at least two speakers.")
-      }
+      let bounds = try parseSpeakerBounds(speakerBounds)
 
       let samples = try decodeFloatSamples(from: samplesData)
       let pipeline = try await ensureModelLoaded(kind).asDiarizationPipeline()
@@ -857,7 +891,7 @@ private actor SoniqoBridge {
       let result = try pipeline.diarize(
         audio: samples,
         sampleRate: soniqoFileTranscriptionSampleRate,
-        speakerBounds: Community1SpeakerBounds(exact: speakerCount)
+        speakerBounds: bounds
       )
       return encodeDiarizationJSON(result)
     } catch {
@@ -1315,14 +1349,14 @@ public func _soniqo_transcribe_audio_file(
 public func _soniqo_diarize_audio(
   modelId: SRString,
   samples: SRData,
-  exactSpeakers: SRString
+  speakerBounds: SRString
 ) -> SRString {
   SRString(
     waitForValue {
       await SoniqoBridge.shared.diarizeAudioJSON(
         modelId: modelId.toString(),
         samplesData: Data(samples.toArray()),
-        exactSpeakers: exactSpeakers.toString()
+        speakerBounds: speakerBounds.toString()
       )
     })
 }

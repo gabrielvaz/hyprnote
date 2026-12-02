@@ -165,11 +165,11 @@ pub fn provider_transcriber(services: ProviderServices) -> Transcriber {
                 // Unlocked fork: the people the meeting app showed speaking are at least that
                 // many remote voices (plus the user), so diarization does not merge them.
                 let shown =
-                    super::active_speakers::remote_speaker_count(&services.runtime, &session)
-                        .await
-                        .filter(|&remote| remote >= 2)
-                        .map(|remote| remote + 1)
-                        .filter(|&floor| speakers <= 2 || speakers >= floor);
+                    super::active_speakers::remote_speaker_count(&services.runtime, &session).await;
+                let counts = speaker_counts(speakers, shown);
+                // Unlocked fork: who the app showed speaking, to name the remote voices by voice.
+                let identification =
+                    super::active_speakers::identification_hints(&services.runtime, &session).await;
                 let provider = target.provider.to_string();
                 let model = target.model.clone();
                 let params = BatchParams {
@@ -184,21 +184,26 @@ pub fn provider_transcriber(services: ProviderServices) -> Transcriber {
                     api_key: target.api_key,
                     languages: request.languages(),
                     keywords,
-                    // Unlocked fork: a short participants list (only the user and one person
-                    // added by hand) is usually incomplete, so it must not cap the voices found.
-                    num_speakers: (speakers > 2).then_some(speakers),
-                    min_speakers: shown,
-                    max_speakers: None,
+                    num_speakers: counts.num,
+                    min_speakers: counts.min,
+                    max_speakers: counts.max,
                     known_speakers: Vec::new(),
+                    speaker_identification: identification,
                 };
                 let batch = Arc::new(Batch {
                     cancellation: cancellation.clone(),
                     progress,
                 });
-                let output = tokio::select! {
+                let mut output = tokio::select! {
                     _ = cancellation.cancelled() => return Err(ServiceError::Cancelled),
                     result = run_batch(batch, params) => result.map_err(failure)?,
                 };
+                // Unlocked fork: the voice identification is applied when the remote voices are
+                // named; its voiceprints never reach the saved transcript.
+                super::active_speakers::remember_identification(
+                    &session,
+                    anlg_listener2_core::SpeakerIdentification::take_from(&mut output.response),
+                );
                 Ok(Transcription {
                     response: output.response,
                     provider,
@@ -209,6 +214,40 @@ pub fn provider_transcriber(services: ProviderServices) -> Transcriber {
             })
         },
     )
+}
+
+/// Speaker-count hints for one recording, as totals that include the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct SpeakerCounts {
+    num: Option<u32>,
+    min: Option<u32>,
+    max: Option<u32>,
+}
+
+/// Unlocked fork: what the batch is told about how many people spoke, from the note's distinct
+/// participants and the remote people the meeting app showed speaking. The participants list is
+/// an exact count only when it looks complete: more than the user and one person added by hand,
+/// and at least everyone the app showed speaking plus the user. Otherwise it says nothing and the
+/// diarizer infers the count, with the people shown speaking as a floor.
+fn speaker_counts(participants: u32, shown_remote: Option<u32>) -> SpeakerCounts {
+    // One remote voice is no floor at all: the diarizer always allows one.
+    let floor = shown_remote
+        .filter(|&remote| remote >= 2)
+        .map(|remote| remote.saturating_add(1));
+    let complete = participants > 2 && floor.is_none_or(|floor| participants >= floor);
+    if complete {
+        return SpeakerCounts {
+            num: Some(participants),
+            min: floor,
+            max: None,
+        };
+    }
+    // A list shorter than the floor is missing people: it must not cap the voices found either.
+    SpeakerCounts {
+        num: None,
+        min: floor,
+        max: None,
+    }
 }
 
 struct Batch {
@@ -1647,6 +1686,28 @@ fn message(error: &ServiceError) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn speaker_counts_trust_only_a_complete_participants_list() {
+        use super::{SpeakerCounts, speaker_counts};
+        let counts = |num, min| SpeakerCounts {
+            num,
+            min,
+            max: None,
+        };
+        // Nothing known: the diarizer infers the count.
+        assert_eq!(speaker_counts(0, None), counts(None, None));
+        // The user and one person added by hand is not a complete list.
+        assert_eq!(speaker_counts(2, None), counts(None, None));
+        assert_eq!(speaker_counts(2, Some(3)), counts(None, Some(4)));
+        assert_eq!(speaker_counts(2, Some(1)), counts(None, None));
+        // A calendar list of four, with no timeline, is the count.
+        assert_eq!(speaker_counts(4, None), counts(Some(4), None));
+        // Five people shown speaking: a four-person list is missing someone.
+        assert_eq!(speaker_counts(4, Some(5)), counts(None, Some(6)));
+        // A list covering everyone shown speaking is trusted.
+        assert_eq!(speaker_counts(6, Some(5)), counts(Some(6), Some(6)));
+    }
+
     use super::*;
     use desktop_runtime::Profile;
     use owhisper_interface::batch::{Alternatives, Channel, Results, Word};

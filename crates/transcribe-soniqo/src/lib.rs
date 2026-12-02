@@ -21,8 +21,8 @@ pub use responses::{
     batch_response_from_channels, batch_response_from_text, stream_response_from_text,
 };
 pub use types::{
-    DiarizationSegment, FileTranscript, FileTranscriptChunk, LivePartial, ModelDownloadState,
-    TranscriptSource,
+    Diarization, DiarizationSegment, FileTranscript, FileTranscriptChunk, LivePartial,
+    ModelDownloadState, SpeakerBounds, TranscriptSource,
 };
 
 fn ensure_supported_platform(model: SoniqoModel) -> Result<()> {
@@ -146,8 +146,8 @@ pub fn transcribe_file(
 pub fn diarize_samples(
     model: SoniqoModel,
     samples: &[f32],
-    exact_speakers: usize,
-) -> Result<Vec<DiarizationSegment>> {
+    bounds: SpeakerBounds,
+) -> Result<Diarization> {
     ensure_supported_platform(model)?;
     if model.batch_model() != SoniqoModel::ParakeetBatch {
         return Err(Error::Bridge(format!(
@@ -155,13 +155,8 @@ pub fn diarize_samples(
             model.display_name()
         )));
     }
-    if exact_speakers < 2 {
-        return Err(Error::Bridge(
-            "speaker diarization requires at least two speakers".to_string(),
-        ));
-    }
 
-    platform::diarize_samples(model.batch_model(), samples, exact_speakers)
+    platform::diarize_samples(model.batch_model(), samples, bounds.normalized())
 }
 
 pub struct LiveTranscriptionSession {

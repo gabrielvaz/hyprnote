@@ -391,6 +391,7 @@ impl ProviderServices {
             min_speakers: None,
             max_speakers: None,
             known_speakers: Vec::new(),
+            speaker_identification: None,
         })
     }
 

@@ -5,7 +5,9 @@ mod runtime;
 mod subtitle;
 
 pub use batch::{
-    BatchParams, BatchProvider, BatchRunMode, BatchRunOutput, KnownSpeaker,
+    BatchParams, BatchProvider, BatchRunMode, BatchRunOutput, IDENTIFICATION_METADATA_KEY,
+    IdentificationSource, IdentifiedSpeaker, KnownSpeaker, MeetingVoiceprint, ShownSpeakers,
+    SpeakerIdentification, SpeakerIdentificationHints, StoredVoiceprint, VOICEPRINT_MODEL,
     expects_progressive_batch, run_batch, uses_local_diarization,
 };
 pub use error::*;
@@ -259,7 +261,12 @@ mod tests {
                 cfg!(all(target_os = "macos", target_arch = "aarch64")),
             ),
             ("anarlog", "soniqo-parakeet-streaming", &["fr"], false),
-            ("soniqo", "soniqo-parakeet-streaming", &["pt-BR", "en"], false),
+            (
+                "soniqo",
+                "soniqo-parakeet-streaming",
+                &["pt-BR", "en"],
+                false,
+            ),
             ("anarlog", "cloud", &["ko"], true),
             ("hyprnote", "cloud", &["ko"], true),
         ];

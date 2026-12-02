@@ -4,8 +4,8 @@ use swift_rs::{Bool, SRData, SRString, swift};
 
 use crate::download_error::user_facing_download_error;
 use crate::{
-    DiarizationSegment, Error, FileTranscript, LivePartial, ModelDownloadState, Result,
-    SoniqoModel, TranscriptSource,
+    Diarization, DiarizationSegment, Error, FileTranscript, LivePartial, ModelDownloadState,
+    Result, SoniqoModel, SpeakerBounds, TranscriptSource,
 };
 
 swift!(fn _soniqo_model_cache_dir(model_id: &SRString) -> SRString);
@@ -21,7 +21,7 @@ swift!(fn _soniqo_transcribe_audio_file(
 swift!(fn _soniqo_diarize_audio(
     model_id: &SRString,
     samples: &SRData,
-    exact_speakers: &SRString
+    speaker_bounds: &SRString
 ) -> SRString);
 swift!(fn _soniqo_live_start(model_id: &SRString) -> SRString);
 swift!(fn _soniqo_live_append(
@@ -51,6 +51,8 @@ struct LiveAppendPayload {
 struct DiarizationPayload {
     segments: Vec<DiarizationSegment>,
     num_speakers: usize,
+    #[serde(default)]
+    speaker_embeddings: Vec<Vec<f32>>,
     error: Option<String>,
 }
 
@@ -149,25 +151,23 @@ pub(crate) fn transcribe_file(
 pub(crate) fn diarize_samples(
     model: SoniqoModel,
     samples: &[f32],
-    exact_speakers: usize,
-) -> Result<Vec<DiarizationSegment>> {
+    bounds: SpeakerBounds,
+) -> Result<Diarization> {
     let model_id = sr_string(model.as_str());
     let samples = floats_to_sr_data(samples);
-    let exact_speakers_value = sr_string(&exact_speakers.to_string());
-    let payload = unsafe { _soniqo_diarize_audio(&model_id, &samples, &exact_speakers_value) };
+    let bounds_value = sr_string(&serde_json::to_string(&bounds)?);
+    let payload = unsafe { _soniqo_diarize_audio(&model_id, &samples, &bounds_value) };
     let result: DiarizationPayload = serde_json::from_str(payload.as_str())?;
 
     if let Some(error) = result.error {
         return Err(Error::Bridge(user_facing_download_error(&error)));
     }
-    if result.num_speakers != exact_speakers {
-        return Err(Error::Bridge(format!(
-            "Soniqo diarization returned {} speakers instead of {}",
-            result.num_speakers, exact_speakers
-        )));
-    }
 
-    Ok(result.segments)
+    Ok(Diarization {
+        segments: result.segments,
+        num_speakers: result.num_speakers,
+        speaker_embeddings: result.speaker_embeddings,
+    })
 }
 
 pub(crate) fn live_start(model: SoniqoModel) -> Result<String> {
