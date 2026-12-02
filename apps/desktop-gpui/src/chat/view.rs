@@ -1711,7 +1711,7 @@ impl ChatView {
                 .flex_wrap()
                 .gap(px(6.))
                 .pt_1()
-                .pb(px(6.))
+                .pb(px(12.))
                 .when(right, |view| view.px_2())
                 .when(!right, |view| view.px_4())
                 .child(
