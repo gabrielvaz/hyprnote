@@ -1816,7 +1816,7 @@ impl MissedWindow {
                 .map(|notice| format!(" Comece a resposta exatamente com esta frase: \"{notice}\""))
                 .unwrap_or_default();
             format!(
-                "## Pedido atual: \"O que eu perdi?\"\n\nO usuário se distraiu durante a reunião e quer saber o que perdeu. Resuma em tópicos curtos o que foi falado entre {since} e {until}.{range}{notice} Use o restante da transcrição apenas como contexto para entender referências; não resuma nada dito antes de {since}. Destaque decisões, perguntas dirigidas ao usuário e itens de ação, se houver. Se quase nada relevante foi dito nesse intervalo, diga isso em uma frase."
+                "## Pedido atual: \"O que eu perdi?\"\n\nO usuário se distraiu durante a reunião e quer saber o que perdeu. Resuma em tópicos curtos o que foi falado entre {since} e {until}.{range}{notice} Use o restante da transcrição apenas como contexto para entender referências; não resuma nada dito antes de {since}. As respostas anteriores a \"O que eu perdi?\" nesta conversa já cobriram o que veio antes: não repita nenhum ponto que já esteja nelas, e se uma fala começou antes de {since} e continuou depois, resuma só a parte nova, sem recontar o começo. Destaque decisões, perguntas dirigidas ao usuário e itens de ação, se houver. Se quase nada relevante foi dito nesse intervalo, diga isso em uma frase."
             )
         } else {
             let range = match &marks {
@@ -1836,7 +1836,7 @@ impl MissedWindow {
                 })
                 .unwrap_or_default();
             format!(
-                "## Current request: \"What did I miss?\"\n\nThe user looked away during the meeting and wants to catch up. Summarize in short bullet points what was said between {since} and {until}.{range}{notice} Use the rest of the transcript only as context for references; do not summarize anything said before {since}. Highlight decisions, questions addressed to the user, and action items, if any. If almost nothing relevant was said in this window, say so in one sentence."
+                "## Current request: \"What did I miss?\"\n\nThe user looked away during the meeting and wants to catch up. Summarize in short bullet points what was said between {since} and {until}.{range}{notice} Use the rest of the transcript only as context for references; do not summarize anything said before {since}. Earlier \"What did I miss?\" answers in this conversation already covered what came before: do not repeat any point already in them, and when a remark started before {since} and continued after, summarize only the new part without retelling its start. Highlight decisions, questions addressed to the user, and action items, if any. If almost nothing relevant was said in this window, say so in one sentence."
             )
         }
     }
