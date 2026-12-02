@@ -169,7 +169,7 @@ pub fn provider_transcriber(services: ProviderServices) -> Transcriber {
                         .await
                         .filter(|&remote| remote >= 2)
                         .map(|remote| remote + 1)
-                        .filter(|&floor| speakers <= 1 || speakers >= floor);
+                        .filter(|&floor| speakers <= 2 || speakers >= floor);
                 let provider = target.provider.to_string();
                 let model = target.model.clone();
                 let params = BatchParams {
@@ -184,7 +184,9 @@ pub fn provider_transcriber(services: ProviderServices) -> Transcriber {
                     api_key: target.api_key,
                     languages: request.languages(),
                     keywords,
-                    num_speakers: (speakers > 1).then_some(speakers),
+                    // Unlocked fork: a short participants list (only the user and one person
+                    // added by hand) is usually incomplete, so it must not cap the voices found.
+                    num_speakers: (speakers > 2).then_some(speakers),
                     min_speakers: shown,
                     max_speakers: None,
                     known_speakers: Vec::new(),
