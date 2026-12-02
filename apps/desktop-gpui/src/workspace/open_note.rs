@@ -1504,6 +1504,9 @@ impl NoteView {
         if let Some((info, _)) = &self.meeting_info {
             info.update(cx, |info, cx| info.set_clock(clock, cx));
         }
+        if let Some((row, _)) = &self.participants {
+            row.update(cx, |row, cx| row.set_clock(clock, cx));
+        }
     }
 
     pub fn set_floating_bar_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -1526,7 +1529,8 @@ impl NoteView {
     /// Unlocked fork: the participants row for `session`, opening a participant's contact.
     fn show_participants(&mut self, session: SessionId, cx: &mut Context<Self>) {
         let runtime = self.runtime.clone();
-        let row = cx.new(|cx| ParticipantsRow::new(runtime, session, cx));
+        let clock = self.clock;
+        let row = cx.new(|cx| ParticipantsRow::new(runtime, session, clock, cx));
         let subscription = cx.subscribe(&row, |_, _, event, cx| match event {
             ParticipantsRowEvent::OpenContact(human) => {
                 cx.emit(NoteEvent::Open(Route::Human(human.clone())));

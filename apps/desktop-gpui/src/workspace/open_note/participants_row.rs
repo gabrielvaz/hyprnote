@@ -8,6 +8,8 @@
 
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
+
 use desktop_runtime::{CancellationToken, Result, RuntimeHandle, SessionId};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, Focusable, Render, SharedString, Subscription, Task,
@@ -17,7 +19,7 @@ use serde_json::json;
 
 use super::super::mutations::failure;
 use super::meeting_info::{
-    PARTICIPANTS_SQL, Participant, add_participant, parse_participants, remove_participant,
+    Clock, PARTICIPANTS_SQL, Participant, add_participant, parse_participants, remove_participant,
 };
 use crate::editor::transcript::speakers::{
     self, CONTACTS_SQL, Person, create_row, empty_row, group_header, new_person_avatar, option_row,
@@ -26,7 +28,7 @@ use crate::editor::transcript::speakers::{
 use crate::ui::{
     a11y::Accessible,
     input::{InputEvent, TextInput},
-    theme::{MEDIUM, Theme, theme},
+    theme::{MEDIUM, Theme, tabular_numbers, theme},
 };
 use crate::workspace::facehash;
 
@@ -124,13 +126,34 @@ pub struct ParticipantsRow {
     /// Picks being written, so a double click does not add a person twice.
     busy: Vec<Pick>,
     message: Option<String>,
+    /// When the recording started: the first transcript's start, else the note's creation.
+    started_at: Option<DateTime<Utc>>,
+    clock: Clock,
     _watch: Option<Task<()>>,
+}
+
+/// The first transcript's start (`started_ms`), else the note's `created_at`.
+fn recording_start(row: &serde_json::Value) -> Option<DateTime<Utc>> {
+    row["started_ms"]
+        .as_i64()
+        .filter(|ms| *ms > 0)
+        .and_then(DateTime::<Utc>::from_timestamp_millis)
+        .or_else(|| {
+            DateTime::parse_from_rfc3339(row["created_at"].as_str()?)
+                .ok()
+                .map(|at| at.with_timezone(&Utc))
+        })
 }
 
 impl EventEmitter<ParticipantsRowEvent> for ParticipantsRow {}
 
 impl ParticipantsRow {
-    pub fn new(runtime: RuntimeHandle, session: SessionId, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        runtime: RuntimeHandle,
+        session: SessionId,
+        clock: Clock,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut this = Self {
             runtime,
             session,
@@ -139,16 +162,28 @@ impl ParticipantsRow {
             picker_toggle: false,
             busy: Vec::new(),
             message: None,
+            started_at: None,
+            clock,
             _watch: None,
         };
         this.watch(cx);
         this
     }
 
+    pub fn set_clock(&mut self, clock: Clock, cx: &mut Context<Self>) {
+        if self.clock != clock {
+            self.clock = clock;
+            cx.notify();
+        }
+    }
+
     fn watch(&mut self, cx: &mut Context<Self>) {
         let reply = self.runtime.watch_query(
             format!(
-                "SELECT {PARTICIPANTS_SQL} AS participants
+                "SELECT {PARTICIPANTS_SQL} AS participants, s.created_at,
+                   (SELECT MIN(t.started_at_ms) FROM transcripts t
+                    WHERE t.session_id = s.id AND t.started_at_ms > 0
+                      AND t.deleted_at IS NULL) AS started_ms
                  FROM sessions s WHERE s.id = ? AND s.deleted_at IS NULL"
             ),
             vec![json!(self.session)],
@@ -169,6 +204,7 @@ impl ParticipantsRow {
                                 .first()
                                 .map(|row| parse_participants(&row["participants"]))
                                 .unwrap_or_default();
+                            this.started_at = rows.first().and_then(recording_start);
                         }
                         cx.notify();
                     })
@@ -325,14 +361,12 @@ impl ParticipantsRow {
         let name = participant.name.clone();
         let open = participant.human.clone();
         let removed = participant.clone();
-        let group: SharedString = format!("participant-chip:{}", participant.id).into();
         div()
             .id(SharedString::from(format!(
                 "participant-chip:{}",
                 participant.id
             )))
             .a11y_button(SharedString::from(name.clone()))
-            .group(group.clone())
             .h(px(26.))
             .pl(px(3.))
             .pr(px(4.))
@@ -374,8 +408,6 @@ impl ParticipantsRow {
                     .items_center()
                     .justify_center()
                     .rounded_full()
-                    .opacity(0.)
-                    .group_hover(group, |style| style.opacity(1.))
                     .hover(move |style| style.bg(colors.foreground.opacity(0.1)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
@@ -511,6 +543,7 @@ impl Render for ParticipantsRow {
         let empty = shown.is_empty();
         let open = self.picker.is_some();
         let picker = self.picker_view(colors, cx);
+        let started = self.started_at.map(|at| self.clock.format(at, true));
         let add = div()
             .id("add-participant")
             .a11y_button("Add participant")
@@ -558,6 +591,30 @@ impl Render for ParticipantsRow {
             .flex_wrap()
             .items_center()
             .gap(px(6.))
+            .when_some(started, |row, started| {
+                row.child(
+                    div()
+                        .id("recording-started")
+                        .a11y_text(format!("Recorded {started}"))
+                        .h(px(26.))
+                        .mr(px(4.))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .text_xs()
+                        .line_height(px(16.))
+                        .font_weight(MEDIUM)
+                        .font_features(tabular_numbers())
+                        .text_color(colors.muted_foreground)
+                        .child(
+                            svg()
+                                .path("workspace/Calendar04Icon.svg")
+                                .size(px(12.))
+                                .text_color(colors.muted_foreground),
+                        )
+                        .child(started),
+                )
+            })
             .children(
                 shown
                     .iter()
