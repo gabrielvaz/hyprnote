@@ -329,6 +329,7 @@ pub async fn transcribe(
         min_speakers: None,
         max_speakers: None,
         known_speakers: Vec::new(),
+        speaker_identification: None,
     };
     let output = tokio::select! {
         _ = cancellation.cancelled() => return Err(ServiceError::Cancelled),

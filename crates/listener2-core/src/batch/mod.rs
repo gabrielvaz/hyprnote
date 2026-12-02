@@ -1,6 +1,7 @@
 mod accumulator;
 mod consolidate;
 mod diarize;
+mod identify;
 mod progressive;
 mod simple;
 #[cfg(test)]
@@ -16,6 +17,12 @@ use crate::{BatchEvent, BatchRuntime};
 use consolidate::consolidate_hosted_speakers;
 pub use diarize::KnownSpeaker;
 use diarize::apply_local_diarization;
+use identify::identify_remote_speakers;
+pub use identify::{
+    IDENTIFICATION_METADATA_KEY, IdentificationSource, IdentifiedSpeaker, MeetingVoiceprint,
+    ShownSpeakers, SpeakerIdentification, SpeakerIdentificationHints, StoredVoiceprint,
+    VOICEPRINT_MODEL,
+};
 use progressive::run_progressive_batch_session;
 use simple::{run_apple_speech_batch, run_direct_batch_for_adapter_kind, run_soniqo_batch};
 
@@ -135,6 +142,11 @@ pub struct BatchParams {
     /// provider.
     #[serde(default)]
     pub known_speakers: Vec<KnownSpeaker>,
+    /// Unlocked fork: who the meeting app showed speaking and the voiceprints stored on
+    /// contacts, used on device to name and regroup the remote channel's voices. Never sent to
+    /// a provider.
+    #[serde(default)]
+    pub speaker_identification: Option<SpeakerIdentificationHints>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -275,7 +287,8 @@ async fn run_batch_inner(
 
     let (runtime, params, listen_params) = post_process;
     apply_local_diarization(runtime.clone(), &params, &listen_params, &mut output).await;
-    consolidate_hosted_speakers(runtime, &params, &listen_params, &mut output).await;
+    consolidate_hosted_speakers(runtime.clone(), &params, &listen_params, &mut output).await;
+    identify_remote_speakers(runtime, &params, &listen_params, &mut output).await;
     Ok(output)
 }
 
@@ -417,6 +430,7 @@ mod tests {
             min_speakers: None,
             max_speakers: None,
             known_speakers: vec![],
+            speaker_identification: None,
         }
     }
 

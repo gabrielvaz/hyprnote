@@ -167,6 +167,9 @@ pub fn provider_transcriber(services: ProviderServices) -> Transcriber {
                 let shown =
                     super::active_speakers::remote_speaker_count(&services.runtime, &session).await;
                 let counts = speaker_counts(speakers, shown);
+                // Unlocked fork: who the app showed speaking, to name the remote voices by voice.
+                let identification =
+                    super::active_speakers::identification_hints(&services.runtime, &session).await;
                 let provider = target.provider.to_string();
                 let model = target.model.clone();
                 let params = BatchParams {
@@ -185,15 +188,22 @@ pub fn provider_transcriber(services: ProviderServices) -> Transcriber {
                     min_speakers: counts.min,
                     max_speakers: counts.max,
                     known_speakers: Vec::new(),
+                    speaker_identification: identification,
                 };
                 let batch = Arc::new(Batch {
                     cancellation: cancellation.clone(),
                     progress,
                 });
-                let output = tokio::select! {
+                let mut output = tokio::select! {
                     _ = cancellation.cancelled() => return Err(ServiceError::Cancelled),
                     result = run_batch(batch, params) => result.map_err(failure)?,
                 };
+                // Unlocked fork: the voice identification is applied when the remote voices are
+                // named; its voiceprints never reach the saved transcript.
+                super::active_speakers::remember_identification(
+                    &session,
+                    anlg_listener2_core::SpeakerIdentification::take_from(&mut output.response),
+                );
                 Ok(Transcription {
                     response: output.response,
                     provider,

@@ -446,6 +446,7 @@ impl From<TranscriptionParams> for listener2::BatchParams {
             min_speakers: value.min_speakers,
             max_speakers: value.max_speakers,
             known_speakers: vec![],
+            speaker_identification: None,
         }
     }
 }
