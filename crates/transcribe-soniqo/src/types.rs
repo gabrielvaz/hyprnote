@@ -65,6 +65,60 @@ pub struct DiarizationSegment {
     pub speaker_index: usize,
 }
 
+/// How many speakers Community-1 may find. `exact` wins when set; otherwise the count is
+/// inferred and clamped to `minimum..=maximum` (an open maximum lets the model decide).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+pub struct SpeakerBounds {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exact: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimum: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximum: Option<usize>,
+}
+
+impl SpeakerBounds {
+    pub const fn exact(count: usize) -> Self {
+        Self {
+            exact: Some(count),
+            minimum: None,
+            maximum: None,
+        }
+    }
+
+    pub const fn range(minimum: Option<usize>, maximum: Option<usize>) -> Self {
+        Self {
+            exact: None,
+            minimum,
+            maximum,
+        }
+    }
+
+    /// The bounds as the Swift bridge reads them; invalid combinations are clamped rather than
+    /// rejected (a minimum of at least one, a maximum no lower than the minimum).
+    pub fn normalized(self) -> Self {
+        if let Some(exact) = self.exact {
+            return Self::exact(exact.max(1));
+        }
+        let minimum = self.minimum.map(|minimum| minimum.max(1));
+        let maximum = self
+            .maximum
+            .map(|maximum| maximum.max(minimum.unwrap_or(1)).max(1));
+        Self::range(minimum, maximum)
+    }
+}
+
+/// One Community-1 run: who spoke when, and a centroid embedding per speaker index.
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Diarization {
+    pub segments: Vec<DiarizationSegment>,
+    #[serde(default)]
+    pub num_speakers: usize,
+    #[serde(default)]
+    pub speaker_embeddings: Vec<Vec<f32>>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TranscriptSource {
     Microphone,

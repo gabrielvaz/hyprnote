@@ -20,7 +20,18 @@ use super::super::{
 use crate::{BatchEvent, BatchRuntime};
 
 pub(super) const SONIQO_PARAKEET_MAX_CHUNK_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * 59 / 2;
-pub(super) const SONIQO_DIARIZATION_MAX_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * 10 * 60;
+/// Community-1 is run on at most this much audio at a time. Its agglomerative initialisation keeps
+/// a dense (2n)^2 distance matrix over one embedding per local speaker per 1 s chunk, so memory
+/// grows with the square of the duration: ~0.2 GB at 10 minutes, several GB at an hour. Longer
+/// recordings are diarized in windows of up to this length whose speakers are then linked by
+/// their centroid embeddings.
+pub(super) const SONIQO_DIARIZATION_WINDOW_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * 10 * 60;
+/// With no participant count to go on, a channel is assumed to carry at most this many voices.
+pub(super) const SONIQO_DIARIZATION_DEFAULT_MAX_SPEAKERS: usize = 12;
+/// Cosine similarity two windows' speaker centroids need before they are taken for one voice.
+/// Community-1 centroids are averaged raw WeSpeaker embeddings; the same voice across windows
+/// scores well above this, different voices well below (matches the voiceprint match floor).
+pub(super) const SONIQO_WINDOW_LINK_MIN_SIMILARITY: f32 = 0.6;
 pub(super) const SONIQO_PROGRESS_PLANNED: f64 = 0.05;
 const SONIQO_PROGRESS_RANGE: f64 = 0.90;
 pub(super) const SONIQO_PROGRESS_MAX: f64 = 0.95;
@@ -298,7 +309,11 @@ pub(in crate::batch) async fn run_soniqo_batch(
             .first()
             .map(anlg_language::Language::bcp47_code);
         let language_hint = soniqo_language_hint(language.as_deref());
-        let num_speakers = listen_params.num_speakers;
+        let speaker_hints = SpeakerCountHints {
+            num: listen_params.num_speakers,
+            min: listen_params.min_speakers,
+            max: listen_params.max_speakers,
+        };
         let language_label = language.as_deref().unwrap_or("auto").to_string();
         let language_hint_label = language_hint.as_deref().unwrap_or("auto").to_string();
         let started_at = Instant::now();
@@ -323,7 +338,7 @@ pub(in crate::batch) async fn run_soniqo_batch(
                 model,
                 &file_path,
                 language_hint.as_deref(),
-                num_speakers,
+                speaker_hints,
                 Some(&progress),
                 &async_runtime,
             )
@@ -374,7 +389,7 @@ fn transcribe_soniqo_file(
     model: anlg_transcribe_soniqo::SoniqoModel,
     file_path: &str,
     language: Option<&str>,
-    num_speakers: Option<u32>,
+    speaker_hints: SpeakerCountHints,
     progress: Option<&SoniqoProgressReporter>,
     async_runtime: &tokio::runtime::Handle,
 ) -> std::result::Result<Vec<anlg_transcribe_soniqo::FileTranscript>, String> {
@@ -425,29 +440,6 @@ fn transcribe_soniqo_file(
     );
 
     let transcribed_channel_count = channel_files.len();
-    let channel_sample_counts = channel_files
-        .iter()
-        .map(|channel| channel.sample_count)
-        .collect::<Vec<_>>();
-    let diarization_within_limit =
-        soniqo_diarization_plan_within_limit(&channel_sample_counts, num_speakers);
-    let diarization_num_speakers = if diarization_within_limit {
-        num_speakers
-    } else {
-        None
-    };
-    if !diarization_within_limit {
-        tracing::warn!(
-            anarlog.stt.provider.name = "soniqo",
-            anarlog.stt.model = %model,
-            audio.duration_seconds = channel_sample_counts.iter().copied().max().unwrap_or_default()
-                as f64
-                / TARGET_SAMPLE_RATE as f64,
-            diarization.max_duration_seconds =
-                SONIQO_DIARIZATION_MAX_SAMPLES / TARGET_SAMPLE_RATE as usize,
-            "soniqo_diarization_skipped_for_long_recording"
-        );
-    }
     if let Some(progress) = progress {
         progress.emit(soniqo_batch_progress(0, transcribed_channel_count));
     }
@@ -456,18 +448,14 @@ fn transcribe_soniqo_file(
     let mut channel_speaker_segments = Vec::with_capacity(transcribed_channel_count);
     for (channel_index, channel) in channel_files.into_iter().enumerate() {
         ensure_local_batch_running(progress)?;
-        let speaker_segments = match soniqo_diarization_speaker_count(
-            diarization_num_speakers,
+        let speaker_segments = match soniqo_diarization_bounds(
+            speaker_hints,
             transcribed_channel_count,
             channel_index,
         ) {
-            Some(speaker_count) => diarize_soniqo_channel_file(
-                model,
-                channel_index,
-                &channel,
-                speaker_count,
-                progress,
-            )?,
+            Some(bounds) => {
+                diarize_soniqo_channel_file(model, channel_index, &channel, bounds, progress)?
+            }
             None => Vec::new(),
         };
         let plan = soniqo_channel_plan(
@@ -696,20 +684,53 @@ pub(super) fn soniqo_batch_progress(completed_chunks: usize, total_chunks: usize
     (SONIQO_PROGRESS_PLANNED + ratio * SONIQO_PROGRESS_RANGE).min(SONIQO_PROGRESS_MAX)
 }
 
-pub(super) fn soniqo_diarization_speaker_count(
-    num_speakers: Option<u32>,
+/// The session's participant hints as listen params carry them: totals that include the user.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct SpeakerCountHints {
+    pub(super) num: Option<u32>,
+    pub(super) min: Option<u32>,
+    pub(super) max: Option<u32>,
+}
+
+/// How many voices Community-1 should look for on one channel, or `None` to leave it undiarized.
+/// On a stereo capture channel 0 is the user's direct mic (never diarized) and channel 1 carries
+/// every remote participant, so the session totals lose one; a mono recording keeps them.
+///
+/// A known participant count is an exact count. Otherwise the remote channel is still diarized,
+/// with the count inferred: at least as many voices as the meeting app showed speaking, at most
+/// the participants list (when it is longer than that) or a generous default. The floor is never
+/// raised to two on a hunch: forcing a second voice would split a one-on-one call in half.
+pub(super) fn soniqo_diarization_bounds(
+    hints: SpeakerCountHints,
     channel_count: usize,
     channel_index: usize,
-) -> Option<usize> {
-    let total = usize::try_from(num_speakers?).ok()?;
-
-    let count = match channel_count {
-        1 => total,
-        2 if channel_index == 1 => total.saturating_sub(1),
+) -> Option<anlg_transcribe_soniqo::SpeakerBounds> {
+    let shift = match (channel_count, channel_index) {
+        (1, 0) => 0,
+        (2, 1) => 1,
         _ => return None,
     };
+    let adjust = |value: Option<u32>| {
+        value.map(|value| {
+            usize::try_from(value)
+                .unwrap_or(usize::MAX)
+                .saturating_sub(shift)
+        })
+    };
 
-    (count >= 2).then_some(count)
+    if let Some(exact) = adjust(hints.num) {
+        // One known voice (or none) has nothing to separate.
+        return (exact >= 2).then_some(anlg_transcribe_soniqo::SpeakerBounds::exact(exact));
+    }
+
+    let minimum = adjust(hints.min).unwrap_or(0).max(1);
+    let maximum = adjust(hints.max)
+        .filter(|maximum| *maximum > minimum)
+        .unwrap_or_else(|| SONIQO_DIARIZATION_DEFAULT_MAX_SPEAKERS.max(minimum));
+    Some(anlg_transcribe_soniqo::SpeakerBounds::range(
+        Some(minimum),
+        Some(maximum),
+    ))
 }
 
 pub(super) fn collect_soniqo_channel_transcripts<I>(
@@ -804,86 +825,322 @@ fn diarize_soniqo_channel_file(
     model: anlg_transcribe_soniqo::SoniqoModel,
     channel_index: usize,
     channel: &ResampledChannelFile,
-    speaker_count: usize,
+    bounds: anlg_transcribe_soniqo::SpeakerBounds,
     progress: Option<&SoniqoProgressReporter>,
 ) -> std::result::Result<Vec<anlg_transcribe_soniqo::DiarizationSegment>, String> {
     ensure_local_batch_running(progress)?;
-    ensure_soniqo_diarization_within_limit(channel.sample_count)?;
+    let windows =
+        soniqo_diarization_windows(channel.sample_count, SONIQO_DIARIZATION_WINDOW_SAMPLES);
+    if windows.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut reader = hound::WavReader::open(channel.file.path()).map_err(|e| e.to_string())?;
-    let samples = reader
-        .samples::<f32>()
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+    let started_at = Instant::now();
+    // A window holds a slice of the call: it may hear fewer voices than the whole recording, so
+    // only the ceiling carries over; the floor and an exact count apply after linking.
+    let window_bounds = if windows.len() == 1 {
+        bounds
+    } else {
+        anlg_transcribe_soniqo::SpeakerBounds::range(Some(1), bounds.exact.or(bounds.maximum))
+    };
+
+    let mut diarized = Vec::with_capacity(windows.len());
+    for (window_index, window) in windows.iter().enumerate() {
+        ensure_local_batch_running(progress)?;
+        let start = u32::try_from(window.start).map_err(|e| e.to_string())?;
+        reader.seek(start).map_err(|e| e.to_string())?;
+        let samples = reader
+            .samples::<f32>()
+            .take(window.len())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        ensure_local_batch_running(progress)?;
+        let Some(diarization) =
+            diarize_soniqo_window(model, channel_index, window_index, &samples, window_bounds)
+        else {
+            // A failed window loses its labels, not the channel's: its words stay unlabeled.
+            continue;
+        };
+        diarized.push(WindowDiarization {
+            offset_seconds: window.start as f64 / TARGET_SAMPLE_RATE as f64,
+            diarization,
+        });
+    }
     ensure_local_batch_running(progress)?;
-    let segments = diarize_soniqo_channel(model, channel_index, &samples, speaker_count);
-    ensure_local_batch_running(progress)?;
+
+    let segments = if windows.len() == 1 {
+        diarized
+            .pop()
+            .map(|window| window.diarization.segments)
+            .unwrap_or_default()
+    } else {
+        link_window_speakers(
+            &diarized,
+            &LinkTarget {
+                minimum: bounds.exact.or(bounds.minimum).unwrap_or(1),
+                maximum: bounds.exact.or(bounds.maximum),
+            },
+        )
+    };
+    tracing::info!(
+        anarlog.stt.provider.name = "soniqo",
+        anarlog.stt.model = %model,
+        channel.index = channel_index,
+        diarization.windows = windows.len(),
+        diarization.windows_succeeded = diarized.len(),
+        speaker.count = segments
+            .iter()
+            .map(|segment| segment.speaker_index)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        segment.count = segments.len(),
+        elapsed_ms = started_at.elapsed().as_millis() as u64,
+        "soniqo_channel_diarization_completed"
+    );
     Ok(segments)
 }
 
-pub(super) fn ensure_soniqo_diarization_within_limit(
+/// Splits a channel into near-equal diarization windows of at most `max_window` samples, so a
+/// recording just past the limit is not left with a sliver of a last window.
+pub(super) fn soniqo_diarization_windows(
     sample_count: usize,
-) -> std::result::Result<(), String> {
-    if sample_count <= SONIQO_DIARIZATION_MAX_SAMPLES {
-        return Ok(());
+    max_window: usize,
+) -> Vec<std::ops::Range<usize>> {
+    if sample_count == 0 || max_window == 0 {
+        return Vec::new();
     }
-    Err(
-        "Soniqo speaker diarization is limited to recordings up to 10 minutes to prevent excessive memory use. Retry without an exact speaker count or use another transcription provider."
-            .to_string(),
-    )
+    let count = sample_count.div_ceil(max_window);
+    let size = sample_count.div_ceil(count);
+    (0..count)
+        .map(|index| index * size..((index + 1) * size).min(sample_count))
+        .filter(|range| !range.is_empty())
+        .collect()
 }
 
-pub(super) fn soniqo_diarization_plan_within_limit(
-    channel_sample_counts: &[usize],
-    num_speakers: Option<u32>,
-) -> bool {
-    channel_sample_counts
-        .iter()
-        .enumerate()
-        .all(|(channel_index, sample_count)| {
-            match soniqo_diarization_speaker_count(
-                num_speakers,
-                channel_sample_counts.len(),
-                channel_index,
-            ) {
-                Some(_) => *sample_count <= SONIQO_DIARIZATION_MAX_SAMPLES,
-                None => true,
-            }
-        })
-}
-
-fn diarize_soniqo_channel(
+fn diarize_soniqo_window(
     model: anlg_transcribe_soniqo::SoniqoModel,
     channel_index: usize,
+    window_index: usize,
     samples: &[f32],
-    speaker_count: usize,
-) -> Vec<anlg_transcribe_soniqo::DiarizationSegment> {
+    bounds: anlg_transcribe_soniqo::SpeakerBounds,
+) -> Option<anlg_transcribe_soniqo::Diarization> {
     let started_at = Instant::now();
-    match anlg_transcribe_soniqo::diarize_samples(model, samples, speaker_count) {
-        Ok(segments) => {
+    match anlg_transcribe_soniqo::diarize_samples(model, samples, bounds) {
+        Ok(diarization) => {
             tracing::info!(
                 anarlog.stt.provider.name = "soniqo",
                 anarlog.stt.model = %model,
                 channel.index = channel_index,
-                speaker.count = speaker_count,
-                segment.count = segments.len(),
+                window.index = window_index,
+                speaker.exact = bounds.exact.unwrap_or_default(),
+                speaker.minimum = bounds.minimum.unwrap_or_default(),
+                speaker.maximum = bounds.maximum.unwrap_or_default(),
+                speaker.count = diarization.num_speakers,
+                segment.count = diarization.segments.len(),
                 elapsed_ms = started_at.elapsed().as_millis() as u64,
-                "soniqo_channel_diarization_completed"
+                "soniqo_window_diarization_completed"
             );
-            segments
+            Some(diarization)
         }
         Err(_error) => {
             tracing::warn!(
                 anarlog.stt.provider.name = "soniqo",
                 anarlog.stt.model = %model,
                 channel.index = channel_index,
-                speaker.count = speaker_count,
+                window.index = window_index,
                 elapsed_ms = started_at.elapsed().as_millis() as u64,
                 error.type = "local_diarization_failed",
                 "soniqo_channel_diarization_failed"
             );
-            Vec::new()
+            None
         }
     }
+}
+
+/// One window's Community-1 result, its times relative to the window start.
+#[derive(Debug, Clone)]
+pub(super) struct WindowDiarization {
+    pub(super) offset_seconds: f64,
+    pub(super) diarization: anlg_transcribe_soniqo::Diarization,
+}
+
+/// How many voices the linked channel should end with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LinkTarget {
+    /// Same-voice merges stop here: fewer voices than the app showed speaking is wrong.
+    pub(super) minimum: usize,
+    /// Voices beyond this are merged with their nearest neighbour whatever their similarity.
+    pub(super) maximum: Option<usize>,
+}
+
+struct LinkNode {
+    window: usize,
+    local: usize,
+    seconds: f64,
+    embedding: Option<Vec<f32>>,
+}
+
+struct LinkCluster {
+    windows: std::collections::BTreeSet<usize>,
+    nodes: Vec<usize>,
+    sum: Vec<f32>,
+}
+
+impl LinkCluster {
+    fn centroid(&self) -> Option<Vec<f32>> {
+        unit(&self.sum)
+    }
+}
+
+fn unit(vector: &[f32]) -> Option<Vec<f32>> {
+    let norm = vector
+        .iter()
+        .map(|value| f64::from(*value).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    (norm > 1e-9 && vector.iter().all(|value| value.is_finite())).then(|| {
+        vector
+            .iter()
+            .map(|value| (f64::from(*value) / norm) as f32)
+            .collect()
+    })
+}
+
+fn dot(left: &[f32], right: &[f32]) -> f32 {
+    left.iter().zip(right).map(|(a, b)| a * b).sum()
+}
+
+/// Joins per-window speakers into channel-wide voices. Every window speaker starts as its own
+/// voice; the two most similar voices that never spoke in the same window (Community-1 already
+/// told those apart) are merged while their centroids agree, then, past `maximum`, whatever is
+/// nearest. Speakers with no usable centroid keep a voice of their own. Speaker indices are
+/// renumbered by first appearance, and segment times are shifted to the channel.
+pub(super) fn link_window_speakers(
+    windows: &[WindowDiarization],
+    target: &LinkTarget,
+) -> Vec<anlg_transcribe_soniqo::DiarizationSegment> {
+    let mut nodes: Vec<LinkNode> = Vec::new();
+    let mut node_of: std::collections::HashMap<(usize, usize), usize> =
+        std::collections::HashMap::new();
+    for (window_index, window) in windows.iter().enumerate() {
+        for segment in &window.diarization.segments {
+            let key = (window_index, segment.speaker_index);
+            let index = *node_of.entry(key).or_insert_with(|| {
+                nodes.push(LinkNode {
+                    window: window_index,
+                    local: segment.speaker_index,
+                    seconds: 0.0,
+                    embedding: window
+                        .diarization
+                        .speaker_embeddings
+                        .get(segment.speaker_index)
+                        .and_then(|embedding| unit(embedding)),
+                });
+                nodes.len() - 1
+            });
+            nodes[index].seconds += (segment.end_seconds - segment.start_seconds).max(0.0);
+        }
+    }
+
+    let mut clusters: Vec<Option<LinkCluster>> = nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| {
+            let weight = node.seconds.max(0.1) as f32;
+            Some(LinkCluster {
+                windows: std::collections::BTreeSet::from([node.window]),
+                nodes: vec![index],
+                sum: node
+                    .embedding
+                    .as_ref()
+                    .map(|embedding| embedding.iter().map(|value| value * weight).collect())
+                    .unwrap_or_default(),
+            })
+        })
+        .collect();
+
+    loop {
+        let live = clusters.iter().flatten().count();
+        let over_maximum = target.maximum.is_some_and(|maximum| live > maximum);
+        if live <= 1 || (!over_maximum && live <= target.minimum) {
+            break;
+        }
+        let centroids: Vec<Option<Vec<f32>>> = clusters
+            .iter()
+            .map(|cluster| cluster.as_ref().and_then(LinkCluster::centroid))
+            .collect();
+        let mut best: Option<(f32, usize, usize)> = None;
+        for left in 0..clusters.len() {
+            let (Some(left_cluster), Some(left_centroid)) = (&clusters[left], &centroids[left])
+            else {
+                continue;
+            };
+            for right in left + 1..clusters.len() {
+                let (Some(right_cluster), Some(right_centroid)) =
+                    (&clusters[right], &centroids[right])
+                else {
+                    continue;
+                };
+                if !left_cluster.windows.is_disjoint(&right_cluster.windows) {
+                    continue;
+                }
+                let similarity = dot(left_centroid, right_centroid);
+                if best.is_none_or(|(score, _, _)| similarity > score) {
+                    best = Some((similarity, left, right));
+                }
+            }
+        }
+        let Some((similarity, left, right)) = best else {
+            break;
+        };
+        if similarity < SONIQO_WINDOW_LINK_MIN_SIMILARITY && !over_maximum {
+            break;
+        }
+        let absorbed = clusters[right].take().expect("live cluster");
+        let kept = clusters[left].as_mut().expect("live cluster");
+        kept.windows.extend(absorbed.windows);
+        kept.nodes.extend(absorbed.nodes);
+        if kept.sum.len() == absorbed.sum.len() {
+            for (value, other) in kept.sum.iter_mut().zip(&absorbed.sum) {
+                *value += other;
+            }
+        }
+    }
+
+    let mut cluster_of_node = vec![0usize; nodes.len()];
+    for (cluster_index, cluster) in clusters.iter().enumerate() {
+        if let Some(cluster) = cluster {
+            for node in &cluster.nodes {
+                cluster_of_node[*node] = cluster_index;
+            }
+        }
+    }
+
+    let mut segments: Vec<(f64, f64, usize)> = Vec::new();
+    for (window_index, window) in windows.iter().enumerate() {
+        for segment in &window.diarization.segments {
+            let node = node_of[&(window_index, segment.speaker_index)];
+            debug_assert_eq!(nodes[node].local, segment.speaker_index);
+            segments.push((
+                segment.start_seconds + window.offset_seconds,
+                segment.end_seconds + window.offset_seconds,
+                cluster_of_node[node],
+            ));
+        }
+    }
+    segments.sort_by(|left, right| left.0.total_cmp(&right.0).then(left.2.cmp(&right.2)));
+    let mut renumbered: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    segments
+        .into_iter()
+        .map(|(start_seconds, end_seconds, cluster)| {
+            let next = renumbered.len();
+            anlg_transcribe_soniqo::DiarizationSegment {
+                start_seconds,
+                end_seconds,
+                speaker_index: *renumbered.entry(cluster).or_insert(next),
+            }
+        })
+        .collect()
 }
 
 fn transcribe_soniqo_channel_chunks(

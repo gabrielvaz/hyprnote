@@ -691,31 +691,152 @@ fn channel_spooling_stops_cooperatively_when_cancelled() {
 }
 
 #[test]
-fn long_exact_speaker_diarization_is_omitted_from_the_plan() {
-    assert!(ensure_soniqo_diarization_within_limit(SONIQO_DIARIZATION_MAX_SAMPLES).is_ok());
-    let error =
-        ensure_soniqo_diarization_within_limit(SONIQO_DIARIZATION_MAX_SAMPLES + 1).unwrap_err();
+fn long_recordings_are_diarized_in_near_equal_windows() {
+    let window = SONIQO_DIARIZATION_WINDOW_SAMPLES;
+    assert!(soniqo_diarization_windows(0, window).is_empty());
+    assert_eq!(soniqo_diarization_windows(window, window), vec![0..window]);
 
-    assert!(error.contains("10 minutes"));
-    assert!(error.contains("without an exact speaker count"));
+    // Just past the limit: two halves, not a full window and a sliver.
+    let windows = soniqo_diarization_windows(window + 10, window);
+    assert_eq!(windows.len(), 2);
+    assert_eq!(windows[0].start, 0);
+    assert_eq!(windows[1].end, window + 10);
+    assert_eq!(windows[0].end, windows[1].start);
+    assert!(windows.iter().all(|range| range.len() <= window));
 
-    let maximum_channel = [SONIQO_DIARIZATION_MAX_SAMPLES];
-    assert!(soniqo_diarization_plan_within_limit(
-        &maximum_channel,
-        Some(2)
-    ));
-    let long_channel = [SONIQO_DIARIZATION_MAX_SAMPLES + 1];
-    assert!(soniqo_diarization_plan_within_limit(&long_channel, None));
-    assert!(!soniqo_diarization_plan_within_limit(
-        &long_channel,
-        Some(2)
-    ));
-    let long_stereo = [
-        SONIQO_DIARIZATION_MAX_SAMPLES + 1,
-        SONIQO_DIARIZATION_MAX_SAMPLES + 1,
+    // Three hours stay covered end to end, every window within the memory-safe length.
+    let three_hours = TARGET_SAMPLE_RATE as usize * 3 * 3600;
+    let windows = soniqo_diarization_windows(three_hours, window);
+    assert_eq!(windows.len(), 18);
+    assert!(windows.iter().all(|range| range.len() <= window));
+    assert!(windows.windows(2).all(|pair| pair[0].end == pair[1].start));
+    assert_eq!(windows.last().unwrap().end, three_hours);
+}
+
+fn window(
+    offset_seconds: f64,
+    segments: &[(f64, f64, usize)],
+    embeddings: Vec<Vec<f32>>,
+) -> WindowDiarization {
+    WindowDiarization {
+        offset_seconds,
+        diarization: anlg_transcribe_soniqo::Diarization {
+            segments: segments
+                .iter()
+                .map(|(start_seconds, end_seconds, speaker_index)| {
+                    anlg_transcribe_soniqo::DiarizationSegment {
+                        start_seconds: *start_seconds,
+                        end_seconds: *end_seconds,
+                        speaker_index: *speaker_index,
+                    }
+                })
+                .collect(),
+            num_speakers: embeddings.len(),
+            speaker_embeddings: embeddings,
+        },
+    }
+}
+
+fn speakers(segments: &[anlg_transcribe_soniqo::DiarizationSegment]) -> Vec<usize> {
+    segments
+        .iter()
+        .map(|segment| segment.speaker_index)
+        .collect()
+}
+
+#[test]
+fn window_speakers_with_matching_voices_are_linked_across_windows() {
+    let alice = vec![1.0, 0.1, 0.0];
+    let bob = vec![0.0, 1.0, 0.1];
+    let windows = [
+        window(
+            0.0,
+            &[(0.0, 5.0, 0), (5.0, 9.0, 1)],
+            vec![alice.clone(), bob.clone()],
+        ),
+        // The second window numbers the same people the other way round.
+        window(
+            600.0,
+            &[(1.0, 4.0, 0), (4.0, 8.0, 1)],
+            vec![vec![0.05, 0.95, 0.1], vec![0.9, 0.12, 0.0]],
+        ),
     ];
-    assert!(soniqo_diarization_plan_within_limit(&long_stereo, Some(2)));
-    assert!(!soniqo_diarization_plan_within_limit(&long_stereo, Some(3)));
+
+    let segments = link_window_speakers(
+        &windows,
+        &LinkTarget {
+            minimum: 1,
+            maximum: None,
+        },
+    );
+
+    assert_eq!(speakers(&segments), vec![0, 1, 1, 0]);
+    assert_eq!(segments[2].start_seconds, 601.0);
+    assert_eq!(segments[3].end_seconds, 608.0);
+}
+
+#[test]
+fn distinct_voices_stay_apart_unless_the_count_is_capped() {
+    let windows = [
+        window(0.0, &[(0.0, 5.0, 0)], vec![vec![1.0, 0.0, 0.0]]),
+        window(600.0, &[(0.0, 5.0, 0)], vec![vec![0.0, 1.0, 0.0]]),
+        window(1200.0, &[(0.0, 5.0, 0)], vec![vec![0.0, 0.0, 1.0]]),
+    ];
+    let open = LinkTarget {
+        minimum: 1,
+        maximum: None,
+    };
+    assert_eq!(
+        speakers(&link_window_speakers(&windows, &open)),
+        vec![0, 1, 2]
+    );
+
+    // A participant count caps the voices: the nearest ones are merged.
+    let capped = LinkTarget {
+        minimum: 1,
+        maximum: Some(2),
+    };
+    let linked = speakers(&link_window_speakers(&windows, &capped));
+    assert_eq!(
+        linked
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn linking_never_merges_two_speakers_of_one_window_or_drops_below_the_floor() {
+    let same = vec![1.0, 0.0];
+    // Community-1 told these two apart inside one window; similar centroids do not undo that.
+    let windows = [window(
+        0.0,
+        &[(0.0, 2.0, 0), (2.0, 4.0, 1)],
+        vec![same.clone(), same.clone()],
+    )];
+    let target = LinkTarget {
+        minimum: 1,
+        maximum: Some(1),
+    };
+    assert_eq!(
+        speakers(&link_window_speakers(&windows, &target)),
+        vec![0, 1]
+    );
+
+    // Two windows of one voice stay two voices when the app showed two people speaking.
+    let windows = [
+        window(0.0, &[(0.0, 2.0, 0)], vec![same.clone()]),
+        window(600.0, &[(0.0, 2.0, 0)], vec![same]),
+    ];
+    let floor = LinkTarget {
+        minimum: 2,
+        maximum: None,
+    };
+    assert_eq!(
+        speakers(&link_window_speakers(&windows, &floor)),
+        vec![0, 1]
+    );
 }
 
 #[test]
@@ -825,17 +946,80 @@ fn soniqo_language_hint_uses_base_language_code() {
     assert_eq!(soniqo_language_hint(None).as_deref(), None);
 }
 
+fn hints(num: Option<u32>, min: Option<u32>, max: Option<u32>) -> SpeakerCountHints {
+    SpeakerCountHints { num, min, max }
+}
+
+fn range(minimum: usize, maximum: usize) -> Option<anlg_transcribe_soniqo::SpeakerBounds> {
+    Some(anlg_transcribe_soniqo::SpeakerBounds::range(
+        Some(minimum),
+        Some(maximum),
+    ))
+}
+
 #[test]
 fn soniqo_diarization_uses_remote_count_for_system_channel() {
-    assert_eq!(soniqo_diarization_speaker_count(Some(3), 2, 0), None);
-    assert_eq!(soniqo_diarization_speaker_count(Some(3), 2, 1), Some(2));
+    let known = hints(Some(3), None, None);
+    assert_eq!(soniqo_diarization_bounds(known, 2, 0), None);
+    assert_eq!(
+        soniqo_diarization_bounds(known, 2, 1),
+        Some(anlg_transcribe_soniqo::SpeakerBounds::exact(2))
+    );
+}
+
+#[test]
+fn remote_channel_is_diarized_without_a_participant_count() {
+    let default_max = SONIQO_DIARIZATION_DEFAULT_MAX_SPEAKERS;
+    // Nothing known: the count is inferred, one voice allowed (a one-on-one call).
+    assert_eq!(
+        soniqo_diarization_bounds(SpeakerCountHints::default(), 2, 1),
+        range(1, default_max)
+    );
+    // Three remote people shown speaking (min counts the user too).
+    assert_eq!(
+        soniqo_diarization_bounds(hints(None, Some(4), None), 2, 1),
+        range(3, default_max)
+    );
+    // A longer participants list caps the count...
+    assert_eq!(
+        soniqo_diarization_bounds(hints(None, Some(3), Some(6)), 2, 1),
+        range(2, 5)
+    );
+    // ...but one no longer than the floor does not.
+    assert_eq!(
+        soniqo_diarization_bounds(hints(None, Some(4), Some(4)), 2, 1),
+        range(3, default_max)
+    );
+    // More people shown than the default ceiling raise the ceiling with them.
+    assert_eq!(
+        soniqo_diarization_bounds(hints(None, Some(20), None), 2, 1),
+        range(19, 19)
+    );
+    // The direct mic is the user alone and other layouts are not diarized here.
+    assert_eq!(
+        soniqo_diarization_bounds(SpeakerCountHints::default(), 2, 0),
+        None
+    );
+    assert_eq!(
+        soniqo_diarization_bounds(SpeakerCountHints::default(), 3, 1),
+        None
+    );
 }
 
 #[test]
 fn soniqo_diarization_uses_total_count_for_mono_audio() {
-    assert_eq!(soniqo_diarization_speaker_count(Some(2), 1, 0), Some(2));
-    assert_eq!(soniqo_diarization_speaker_count(Some(1), 1, 0), None);
-    assert_eq!(soniqo_diarization_speaker_count(None, 1, 0), None);
+    assert_eq!(
+        soniqo_diarization_bounds(hints(Some(2), None, None), 1, 0),
+        Some(anlg_transcribe_soniqo::SpeakerBounds::exact(2))
+    );
+    assert_eq!(
+        soniqo_diarization_bounds(hints(Some(1), None, None), 1, 0),
+        None
+    );
+    assert_eq!(
+        soniqo_diarization_bounds(SpeakerCountHints::default(), 1, 0),
+        range(1, SONIQO_DIARIZATION_DEFAULT_MAX_SPEAKERS)
+    );
 }
 
 #[test]
