@@ -57,6 +57,10 @@ pub struct Health {
     pub unavailable: bool,
 }
 
+/// Smoothed level (0–1000 over -60–0 dBFS) of a voice near the microphone or in the call:
+/// about -33 dBFS, above room noise and fans.
+const VOICE_LEVEL: u16 = 450;
+
 pub struct CaptureUpdate {
     pub session: Option<SessionId>,
     pub phase: Phase,
@@ -76,6 +80,8 @@ pub struct CaptureUpdate {
     pub provider: Arc<str>,
     /// The capture's live transcript is a preview for a batch pass after it ends.
     pub final_pass: bool,
+    /// Unlocked fork: how long nobody has spoken (no voice-level audio, no transcribed words).
+    pub quiet_for: Duration,
 }
 
 #[derive(Clone)]
@@ -139,6 +145,7 @@ struct State {
     last_activity: Instant,
     last_final: Instant,
     audible: Instant,
+    voice: Instant,
     incomplete: bool,
     repair: Option<RepairContext>,
     retention: Retention,
@@ -173,6 +180,7 @@ impl Default for State {
             last_activity: Instant::now(),
             last_final: Instant::now(),
             audible: Instant::now(),
+            voice: Instant::now(),
             incomplete: false,
             repair: None,
             retention: Retention::Forever,
@@ -301,6 +309,9 @@ impl ListenerRuntime for Adapter {
                 if mic > 100 || speaker > 100 {
                     state.audible = Instant::now();
                 }
+                if mic >= VOICE_LEVEL || speaker >= VOICE_LEVEL {
+                    state.voice = Instant::now();
+                }
             }
             SessionDataEvent::TranscriptDelta { session_id, delta }
                 if matches_session(&state, &session_id) =>
@@ -312,6 +323,13 @@ impl ListenerRuntime for Adapter {
                     .any(|word| word.state == anlg_transcript::WordState::Final)
                 {
                     state.last_final = Instant::now();
+                }
+                if delta
+                    .new_words
+                    .iter()
+                    .any(|word| !word.text.trim().is_empty())
+                {
+                    state.voice = Instant::now();
                 }
                 let persistence = state.persistence.clone();
                 drop(state);
@@ -787,6 +805,7 @@ impl CaptureService {
             stalled,
             provider: state.provider.clone(),
             final_pass: state.final_pass,
+            quiet_for: state.voice.elapsed(),
         }
     }
 }
@@ -834,6 +853,7 @@ async fn start(
         state.degraded = None;
         state.final_pass = false;
         state.amplitude = (0, 0);
+        state.voice = Instant::now();
         state.revision += 1;
     }
     let mut config = match resolver(session.clone()).await {

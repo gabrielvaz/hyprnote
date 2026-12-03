@@ -84,6 +84,27 @@ pub struct Preferences {
 }
 
 impl Preferences {
+    /// Unlocked fork: the same preferences with another provider and model chosen for `kind`,
+    /// so dictation can transcribe or clean up with a different model than meetings use.
+    pub fn with_choice(&self, kind: ProviderKind, provider: &str, model: &str) -> Self {
+        let mut values = self.values.clone();
+        for (field, value) in [("provider", provider), ("model", model)] {
+            values.insert(
+                format!("current_{}_{field}", kind.key()),
+                settings::Setting {
+                    value: Value::String(value.into()),
+                    revision: Default::default(),
+                    source: "dictation",
+                },
+            );
+        }
+        Self {
+            values,
+            providers: self.providers.clone(),
+            legacy: self.legacy.clone(),
+        }
+    }
+
     pub fn value(&self, key: &str) -> &Value {
         self.values.get(key).map_or(&Value::Null, |v| &v.value)
     }

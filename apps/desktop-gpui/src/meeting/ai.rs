@@ -446,6 +446,41 @@ impl AiServices {
     }
 }
 
+/// Unlocked fork: one system and user prompt answered by `provider`, outside the meeting queue
+/// (dictation cleanup must not wait behind a summary).
+pub async fn complete(
+    provider: Arc<dyn ProviderAdapter>,
+    session: SessionId,
+    system: String,
+    prompt: String,
+    cancellation: CancellationToken,
+) -> Result<String> {
+    if system.len() + prompt.len() > MAX_TEXT {
+        return Err(failure("Prompt exceeds the bounded provider input."));
+    }
+    let message = |id: &str, role, text| Message {
+        id: id.into(),
+        role,
+        parts: vec![Part::Text { text }],
+    };
+    let request = Request {
+        session,
+        messages: vec![
+            message("system", Role::System, system),
+            message("prompt", Role::User, prompt),
+        ],
+        tools_allowed: false,
+        structured: None,
+        cancellation: cancellation.clone(),
+    };
+    let stream = tokio::select! {
+        _ = cancellation.cancelled() => return Err(ServiceError::Cancelled),
+        result = provider.stream(request) => result?,
+    };
+    let observe: StreamObserver = Arc::new(|_| {});
+    Ok(consume(stream, &cancellation, 0, &observe).await?.text)
+}
+
 pub fn record_enhancement_result(
     is_auto: bool,
     provider: &str,

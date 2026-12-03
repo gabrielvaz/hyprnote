@@ -283,6 +283,7 @@ mod tests {
             stalled: false,
             provider: "deepgram".into(),
             final_pass: false,
+            quiet_for: std::time::Duration::ZERO,
         }
     }
 

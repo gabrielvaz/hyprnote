@@ -9,6 +9,7 @@ pub mod auto_stop;
 pub mod capture;
 pub mod provisional_title;
 pub mod records;
+pub mod silence;
 
 use std::sync::Arc;
 

@@ -823,6 +823,7 @@ impl ApplicationView {
             }
         }
         self.schedule_capture_phase(cx);
+        self.schedule_silence(cx);
     }
 
     pub(super) fn resume_writers(&mut self, cx: &mut Context<Self>) {

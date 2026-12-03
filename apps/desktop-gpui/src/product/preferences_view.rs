@@ -29,6 +29,7 @@ const GENERAL_SETTINGS_KEYS: &[&str] = &[
     "auto_join_scheduled_meetings",
     "auto_start_scheduled_meetings",
     "auto_stop_meetings",
+    "suggest_stop_when_silent",
     "floating_bar_enabled",
     "show_app_in_dock",
     "show_tray_icon",
@@ -86,6 +87,12 @@ pub struct PreferencesView {
     /// Unlocked fork: which dictation shortcut the recorder fills, and its modifier state.
     pub(super) shortcut_capture: super::dictation_shortcut::Capture,
     pub(super) dictation_try: Entity<TextInput>,
+    /// Unlocked fork: the dictation AI cleanup's model and prompt fields, and the providers
+    /// with saved settings ("stt:deepgram") the dictation model menus offer.
+    pub(super) dictation_llm_model_input: Entity<TextInput>,
+    pub(super) dictation_prompt_input: Entity<TextInput>,
+    dictation_inputs_loaded: bool,
+    pub(super) configured_providers: BTreeSet<String>,
     /// The transcript last copied from "Last dictation", for its Copied label.
     pub(super) dictation_copied: Option<SharedString>,
     pub(super) ticket: super::ticket::Ticket,
@@ -144,6 +151,44 @@ impl PreferencesView {
                 .multiline()
                 .rows(2, None)
         });
+        let dictation_llm_model_input =
+            cx.new(|cx| TextInput::new("Model, e.g. gpt-5-mini or llama3.2", cx).inline());
+        let dictation_llm_model_subscription = cx.subscribe(
+            &dictation_llm_model_input,
+            |this, input, event: &InputEvent, cx| {
+                let key = crate::dictation::LLM_MODEL_SETTING;
+                if matches!(event, InputEvent::Changed) && this.dictation_inputs_loaded {
+                    let model = input.read(cx).buffer.text.trim().to_owned();
+                    if this.text(key) != model {
+                        this.set(key, serde_json::json!(model), cx);
+                    }
+                }
+            },
+        );
+        let dictation_prompt_input = cx.new(|cx| {
+            TextInput::new("Prompt", cx)
+                .inline()
+                .multiline()
+                .rows(10, None)
+        });
+        let dictation_prompt_subscription = cx.subscribe(
+            &dictation_prompt_input,
+            |this, input, event: &InputEvent, cx| {
+                let key = crate::dictation::PROMPT_SETTING;
+                if matches!(event, InputEvent::Changed) && this.dictation_inputs_loaded {
+                    let text = input.read(cx).buffer.text.trim().to_owned();
+                    // The default prompt is stored as empty so later defaults reach the user.
+                    let stored = if text == crate::dictation::DEFAULT_PROMPT.trim() {
+                        String::new()
+                    } else {
+                        text
+                    };
+                    if this.text(key) != stored {
+                        this.set(key, serde_json::json!(stored), cx);
+                    }
+                }
+            },
+        );
         let (ticket, ticket_subscription) = super::ticket::Ticket::new(cx);
         let mut subscriptions = vec![
             subscription,
@@ -151,6 +196,8 @@ impl PreferencesView {
             spoken_subscription,
             ticket_subscription,
             user_name_subscription,
+            dictation_llm_model_subscription,
+            dictation_prompt_subscription,
         ];
         if let Some(status) = crate::dictation::DictationStatus::global(cx) {
             subscriptions.push(cx.observe(&status, |_, _, cx| cx.notify()));
@@ -189,6 +236,10 @@ impl PreferencesView {
             shortcut_focus: cx.focus_handle(),
             shortcut_capture: Default::default(),
             dictation_try,
+            dictation_llm_model_input,
+            dictation_prompt_input,
+            dictation_inputs_loaded: false,
+            configured_providers: BTreeSet::new(),
             dictation_copied: None,
             ticket,
             _subscriptions: subscriptions,
@@ -241,6 +292,7 @@ impl PreferencesView {
                             this.status = None;
                             this.snapshot = Some(snapshot);
                             this.load_user_name(cx);
+                            this.load_dictation_inputs(false, cx);
                             cx.notify();
                         }
                         Err(error) => this.fail(error, cx),
@@ -275,6 +327,59 @@ impl PreferencesView {
         self.user_name_input
             .update(cx, |input, cx| input.set_text(name, cx));
         self.user_name_loaded = true;
+    }
+
+    /// Unlocked fork: fills the dictation model and prompt fields from the stored settings once,
+    /// and again when `reload` (the provider or the prompt was reset elsewhere).
+    pub(super) fn load_dictation_inputs(&mut self, reload: bool, cx: &mut Context<Self>) {
+        if self.dictation_inputs_loaded && !reload {
+            return;
+        }
+        let model = self.text(crate::dictation::LLM_MODEL_SETTING);
+        let prompt = match self.text(crate::dictation::PROMPT_SETTING) {
+            prompt if prompt.trim().is_empty() => crate::dictation::DEFAULT_PROMPT.trim().to_owned(),
+            prompt => prompt,
+        };
+        self.dictation_inputs_loaded = false;
+        self.dictation_llm_model_input
+            .update(cx, |input, cx| input.set_text(model, cx));
+        self.dictation_prompt_input
+            .update(cx, |input, cx| input.set_text(prompt, cx));
+        self.dictation_inputs_loaded = true;
+    }
+
+    /// Unlocked fork: the providers with saved settings, for the dictation model menus.
+    fn load_configured_providers(&mut self, cx: &mut Context<Self>) {
+        let reply = self.runtime.read(CancellationToken::new(), |services| async move {
+            let rows = services
+                .executor
+                .execute(
+                    "SELECT id FROM app_settings WHERE id LIKE 'ai_provider:%' LIMIT 256".into(),
+                    vec![],
+                )
+                .await
+                .map_err(|error| ServiceError::Failed(error.to_string().into()))?;
+            Ok(rows
+                .iter()
+                .filter_map(|row| row["id"].as_str()?.strip_prefix("ai_provider:").map(str::to_owned))
+                .collect::<BTreeSet<String>>())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = match reply {
+                Ok(reply) => reply.receive().await,
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(configured) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.configured_providers = configured;
+                        cx.notify();
+                    });
+                }
+                Err(error) => tracing::warn!(%error, "configured providers were not read"),
+            }
+        })
+        .detach();
     }
 
     fn fail(&mut self, error: ServiceError, cx: &mut Context<Self>) {
@@ -464,6 +569,9 @@ impl PreferencesView {
         }
         if matches!(section, "meetings" | "dictation") && self.section != section {
             self.load_microphones(cx);
+        }
+        if section == "dictation" && self.section != section {
+            self.load_configured_providers(cx);
         }
         self.section = section;
         cx.notify();

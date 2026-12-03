@@ -82,6 +82,8 @@ pub fn choose(selected: Selected, fallback: Option<Target>) -> Result<Target> {
     })
 }
 
+pub const STT_SETTING: &str = "dictation_stt";
+
 const LOCAL_AVAILABLE: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
 
 fn language_provider(provider: &str) -> &str {
@@ -96,9 +98,35 @@ fn language_provider(provider: &str) -> &str {
 /// Settings dictation reads when it starts.
 pub struct Request {
     pub preferences: Preferences,
+    /// Unlocked fork: the user picked a transcription model for dictation in its settings.
+    chosen: bool,
 }
 
 impl Request {
+    /// The meeting transcription model as chosen, for uploaded recordings.
+    pub fn meeting(preferences: Preferences) -> Self {
+        Self {
+            preferences,
+            chosen: true,
+        }
+    }
+
+    /// Unlocked fork: `dictation_stt` ("provider:model") replaces the meeting transcription
+    /// model for dictation; empty keeps it.
+    pub fn new(preferences: Preferences) -> Self {
+        let choice = preferences.text(STT_SETTING);
+        match choice.split_once(':') {
+            Some((provider, model)) if !provider.is_empty() && !model.is_empty() => Self {
+                preferences: preferences.with_choice(ProviderKind::Stt, provider, model),
+                chosen: true,
+            },
+            _ => Self {
+                preferences,
+                chosen: false,
+            },
+        }
+    }
+
     pub fn keywords(&self) -> Vec<String> {
         let mut keywords = self
             .preferences
@@ -190,6 +218,26 @@ pub async fn preview(services: &ProviderServices, request: &Request) -> Option<P
 async fn apple_speech_preview(languages: &[anlg_language::Language]) -> Option<PreviewConfig> {
     use anlg_transcribe_speechanalyzer as apple;
 
+    let locale = apple_speech_locale(languages).await?;
+    Some(PreviewConfig {
+        provider: "apple_speech".into(),
+        base_url: apple::LOCAL_BASE_URL.into(),
+        api_key: String::new(),
+        params: owhisper_interface::ListenParams {
+            model: Some(apple::MODEL_ID.into()),
+            channels: 1,
+            sample_rate: super::recorder::SAMPLE_RATE,
+            num_speakers: Some(1),
+            ..Default::default()
+        },
+        apple_speech: Some(locale),
+    })
+}
+
+/// The Apple Speech locale for the main language, once its assets are installed.
+async fn apple_speech_locale(languages: &[anlg_language::Language]) -> Option<String> {
+    use anlg_transcribe_speechanalyzer as apple;
+
     let primary = languages.first()?.clone();
     let locale = tokio::task::spawn_blocking(move || {
         if !apple::AppleSpeechModel::Default.is_available_on_current_platform() {
@@ -215,19 +263,35 @@ async fn apple_speech_preview(languages: &[anlg_language::Language]) -> Option<P
     .await
     .ok()
     .flatten()?;
-    Some(PreviewConfig {
-        provider: "apple_speech".into(),
+    Some(locale)
+}
+
+/// Unlocked fork: Parakeet Batch decides the language stretch by stretch and drifts into
+/// English (or translates) in the middle of Portuguese speech, whatever the hint. For a main
+/// language other than English, on-device Apple Speech locked to that language transcribes the
+/// dictation instead once its assets are installed; otherwise Parakeet stays.
+async fn lock_language(
+    target: Target,
+    languages: Vec<anlg_language::Language>,
+) -> (Target, Vec<anlg_language::Language>) {
+    use anlg_transcribe_speechanalyzer as apple;
+
+    let parakeet = matches!(target.provider, BatchProvider::Soniqo);
+    let english = languages
+        .first()
+        .is_none_or(|language| language.iso639() == anlg_language::ISO639::En);
+    // "Automatic" language detection (several languages) is the user's call; keep it.
+    if !parakeet || english || languages.len() > 1 || apple_speech_locale(&languages).await.is_none() {
+        return (target, languages);
+    }
+    let target = Target {
+        provider: BatchProvider::AppleSpeech,
+        model: apple::MODEL_ID.into(),
         base_url: apple::LOCAL_BASE_URL.into(),
         api_key: String::new(),
-        params: owhisper_interface::ListenParams {
-            model: Some(apple::MODEL_ID.into()),
-            channels: 1,
-            sample_rate: super::recorder::SAMPLE_RATE,
-            num_speakers: Some(1),
-            ..Default::default()
-        },
-        apple_speech: Some(locale),
-    })
+        replaced: None,
+    };
+    (target, languages.into_iter().take(1).collect())
 }
 
 pub(crate) async fn target(services: &ProviderServices, request: &Request) -> Result<Target> {
@@ -313,6 +377,13 @@ pub async fn transcribe(
     cancellation: CancellationToken,
 ) -> Result<String> {
     let target = target(services, request).await?;
+    // A transcription model picked for dictation is used as is.
+    let (target, languages) = if request.chosen {
+        (target, request.languages())
+    } else {
+        lock_language(target, request.languages()).await
+    };
+    tracing::info!(provider = ?target.provider, model = %target.model, "dictation_batch_target");
     let params = BatchParams {
         session_id: owner.into(),
         provider: target.provider,
@@ -323,7 +394,7 @@ pub async fn transcribe(
         model: Some(target.model),
         base_url: target.base_url,
         api_key: target.api_key,
-        languages: request.languages(),
+        languages,
         keywords: request.keywords(),
         num_speakers: Some(1),
         min_speakers: None,
@@ -342,7 +413,16 @@ pub async fn transcribe(
 }
 
 /// Unlocked fork: the dictionary's spellings applied to dictated text.
+/// Off with the dictation page's "Fix dictionary words" switch.
 pub fn correct(request: &Request, text: &str) -> String {
+    let on = request
+        .preferences
+        .value(super::cleanup::DICTIONARY_SETTING)
+        .as_bool()
+        .unwrap_or(true);
+    if !on {
+        return text.to_owned();
+    }
     crate::meeting::dictionary::correct_text(
         text,
         &anlg_transcript::dictionary::Dictionary::new(request.keywords()),

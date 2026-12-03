@@ -15,6 +15,54 @@
     ],
     "default": false
   },
+  "dictation_stt": {
+    "type": "string",
+    "path": [
+      "dictation",
+      "stt"
+    ],
+    "default": ""
+  },
+  "dictation_dictionary": {
+    "type": "boolean",
+    "path": [
+      "dictation",
+      "dictionary"
+    ],
+    "default": true
+  },
+  "dictation_ai_cleanup": {
+    "type": "boolean",
+    "path": [
+      "dictation",
+      "ai_cleanup"
+    ],
+    "default": false
+  },
+  "dictation_llm_provider": {
+    "type": "string",
+    "path": [
+      "dictation",
+      "llm_provider"
+    ],
+    "default": ""
+  },
+  "dictation_llm_model": {
+    "type": "string",
+    "path": [
+      "dictation",
+      "llm_model"
+    ],
+    "default": ""
+  },
+  "dictation_ai_prompt": {
+    "type": "string",
+    "path": [
+      "dictation",
+      "ai_prompt"
+    ],
+    "default": ""
+  },
   "dictation_enabled": {
     "type": "boolean",
     "path": [
@@ -124,6 +172,14 @@
     "path": [
       "general",
       "auto_stop_meetings"
+    ],
+    "default": true
+  },
+  "suggest_stop_when_silent": {
+    "type": "boolean",
+    "path": [
+      "general",
+      "suggest_stop_when_silent"
     ],
     "default": true
   },

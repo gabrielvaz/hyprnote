@@ -26,6 +26,7 @@ use crate::{
             auto_stop::{self, MicCheck, Pending, Prompts, Verdict},
             capture::{self, ChatState, Consent, Delivery},
             records,
+            silence::{self, Silence},
         },
         screen_speakers::{self, ScreenSpeakerTrigger},
     },
@@ -123,6 +124,7 @@ pub(super) struct MeetingSchedule {
     pending: Option<Pending>,
     pending_task: Option<Task<()>>,
     prompts: Prompts,
+    silence: Silence,
     /// The listening session's disclosure and chat and screen capture.
     capture: Option<(SessionId, Vec<Task<()>>)>,
     disclosure: Option<Task<()>>,
@@ -602,6 +604,37 @@ impl ApplicationView {
         }
     }
 
+    /// Unlocked fork: called every native tick; suggests stopping a recording nobody has
+    /// spoken in for a while.
+    pub(super) fn schedule_silence(&mut self, cx: &mut Context<Self>) {
+        let Some(services) = self.services.as_ref() else {
+            return;
+        };
+        let update = services.capture.take_update(u64::MAX);
+        let session = match (update.phase, update.session) {
+            (Phase::Listening, Some(session)) => session,
+            _ => {
+                self.schedule.silence.reset();
+                return;
+            }
+        };
+        let now = std::time::Instant::now();
+        if !self.schedule.flag(silence::SETTING, true)
+            || !self.schedule.silence.due(&session, update.quiet_for, now)
+        {
+            return;
+        }
+        self.schedule.silence.asked(session.clone(), now);
+        let Some(notices) =
+            crate::meeting::schedule::notices(cx).filter(|_| self.schedule.prompts_enabled())
+        else {
+            return;
+        };
+        if let Err(error) = notices.show(silence::prompt(silence::key(&session)), cx) {
+            tracing::warn!(%error, "failed to show the silent-recording prompt");
+        }
+    }
+
     /// Notification actions for keys this host posted. Returns whether the key was ours.
     pub fn schedule_notification_action(
         &mut self,
@@ -609,6 +642,13 @@ impl ApplicationView {
         action: Action,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Only Stop stops a quiet recording; the countdown just withdraws the suggestion.
+        if let Some(session) = silence::parse(key) {
+            if matches!(action, Action::Accept) && self.listening(&session) {
+                self.stop_capture(cx);
+            }
+            return true;
+        }
         if auto_stop::parse(key).is_none() {
             return false;
         }

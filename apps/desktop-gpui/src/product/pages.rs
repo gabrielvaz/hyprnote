@@ -1549,6 +1549,14 @@ impl PreferencesView {
                             cx,
                         ))
                     })
+                    .child(self.switch_row(
+                        "suggest_stop_when_silent",
+                        "Suggest stopping when nobody speaks",
+                        Some("After 5 minutes of silence, a notification offers to stop the recording."),
+                        true,
+                        &colors,
+                        cx,
+                    ))
                     .when(!windows, |view| {
                         view.child(self.switch_row(
                             "consent_auto_send_chat",
@@ -2026,11 +2034,195 @@ impl PreferencesView {
                     .child(setup)
                     .child(self.dictation_shortcuts(&colors, cx))
                     .child(behavior)
+                    .child(self.dictation_processing(window, cx))
                     .child(language)
                     .child(try_it),
                 cx,
             ))
             .into_any_element()
+    }
+
+    /// Unlocked fork: dictation's own transcription model, the dictionary step and the
+    /// optional AI cleanup with its model and prompt.
+    fn dictation_processing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        use super::provider_catalog::{self as catalog, ProviderInfo};
+        use crate::dictation::{
+            AI_SETTING, DEFAULT_PROMPT, DICTIONARY_SETTING, LLM_PROVIDER_SETTING,
+            LLM_MODEL_SETTING, PROMPT_SETTING, STT_SETTING,
+        };
+        let colors = theme(window);
+        let usable = |this: &Self, kind: &str, info: &ProviderInfo| {
+            info.built_in
+                || this.configured_providers.contains(&format!("{kind}:{}", info.id))
+                || this.text(&format!("current_{kind}_provider")) == info.id
+                || (!info.needs_api_key && !info.needs_base_url && !info.subscription)
+        };
+
+        let stt = self.text(STT_SETTING);
+        let mut stt_options = vec![SelectOption::new("", "Same as meetings")];
+        for info in catalog::STT.iter().filter(|info| usable(self, "stt", info)) {
+            for model in catalog::stt_models(info.id) {
+                stt_options.push(SelectOption::new(
+                    format!("{}:{model}", info.id),
+                    format!("{} · {}", info.name, catalog::stt_model_label(model)),
+                ));
+            }
+        }
+        if !stt.is_empty() && !stt_options.iter().any(|option| option.value.as_ref() == stt) {
+            stt_options.push(SelectOption::new(stt.clone(), stt.clone()));
+        }
+
+        let llm_provider = self.text(LLM_PROVIDER_SETTING);
+        let mut llm_options = vec![SelectOption::new("", "Same as AI model")];
+        for info in catalog::LLM.iter().filter(|info| usable(self, "llm", info)) {
+            llm_options.push(SelectOption::new(info.id, info.name));
+        }
+        if !llm_provider.is_empty()
+            && !llm_options.iter().any(|option| option.value.as_ref() == llm_provider)
+        {
+            llm_options.push(SelectOption::new(llm_provider.clone(), llm_provider.clone()));
+        }
+        let ai = self.flag(AI_SETTING);
+        let custom_prompt = !self.text(PROMPT_SETTING).trim().is_empty();
+        let reset = cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+            this.set(PROMPT_SETTING, json!(""), cx);
+            this.dictation_prompt_input.update(cx, |input, cx| {
+                input.set_text(DEFAULT_PROMPT.trim().to_owned(), cx)
+            });
+        });
+
+        let mut rows = vec![
+            setting_row(
+                "Transcription model",
+                Some("Dictation can use a different model than meeting capture.".into()),
+                true,
+                self.dropdown_select(
+                    STT_SETTING,
+                    stt_options,
+                    &stt,
+                    "Same as meetings",
+                    self.writable(STT_SETTING),
+                    true,
+                    controls::CONTROL_WIDTH,
+                    |this, value, cx| this.set(STT_SETTING, json!(value), cx),
+                    window,
+                    cx,
+                ),
+                &colors,
+            )
+            .into_any_element(),
+            self.switch_row(
+                DICTIONARY_SETTING,
+                "Fix dictionary words",
+                Some("Snaps misheard terms (\"Vireo Arc\") to your dictionary's spelling."),
+                true,
+                &colors,
+                cx,
+            ),
+            self.switch_row(
+                AI_SETTING,
+                "Clean up with AI",
+                Some("A language model fixes punctuation and removes filler words, in the language you spoke. Your words are typed as heard if it fails."),
+                true,
+                &colors,
+                cx,
+            ),
+        ];
+        if ai {
+            rows.push(
+                setting_row(
+                    "AI model",
+                    Some("Online, or local with Ollama, LM Studio or Apple Intelligence.".into()),
+                    true,
+                    self.dropdown_select(
+                        LLM_PROVIDER_SETTING,
+                        llm_options,
+                        &llm_provider,
+                        "Same as AI model",
+                        self.writable(LLM_PROVIDER_SETTING),
+                        true,
+                        controls::CONTROL_WIDTH,
+                        |this, value, cx| {
+                            let model = match value.as_str() {
+                                "" => String::new(),
+                                "apple_foundation" => catalog::APPLE_FOUNDATION_MODEL.into(),
+                                "anarlog" => "Auto".into(),
+                                provider if this.text("current_llm_provider") == provider => {
+                                    this.text("current_llm_model")
+                                }
+                                _ => String::new(),
+                            };
+                            this.set(LLM_PROVIDER_SETTING, json!(value), cx);
+                            this.set(LLM_MODEL_SETTING, json!(model), cx);
+                            this.load_dictation_inputs(true, cx);
+                        },
+                        window,
+                        cx,
+                    ),
+                    &colors,
+                )
+                .into_any_element(),
+            );
+            if !llm_provider.is_empty() {
+                rows.push(
+                    setting_row(
+                        "Model",
+                        None,
+                        true,
+                        div()
+                            .w(px(controls::CONTROL_WIDTH))
+                            .child(self.dictation_llm_model_input.clone()),
+                        &colors,
+                    )
+                    .into_any_element(),
+                );
+            }
+            rows.push(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .text_sm()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child("Prompt")
+                            .when(custom_prompt, |view| {
+                                view.child(controls::outline_button(
+                                    "dictation-prompt-reset",
+                                    "Reset to default",
+                                    true,
+                                    &colors,
+                                    Some(Box::new(reset)),
+                                ))
+                            }),
+                    )
+                    .child(controls::description(
+                        "{{dictionary}} becomes your dictionary terms and {{transcript}} the dictated text.",
+                        &colors,
+                    ))
+                    .child(
+                        div()
+                            .px_3()
+                            .py_2()
+                            .rounded(crate::ui::theme::RADIUS_MD)
+                            .border_1()
+                            .border_color(colors.input)
+                            .child(self.dictation_prompt_input.clone()),
+                    )
+                    .into_any_element(),
+            );
+        }
+        controls::settings_section(
+            "Processing",
+            Some("What happens to your words before they are typed."),
+            controls::settings_card(rows, &colors),
+            &colors,
+        )
+        .into_any_element()
     }
 
     /// The `role="status"` card: the dictation phase, setup errors with Retry, and Cancel.

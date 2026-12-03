@@ -4,6 +4,12 @@
 //! the text into the field that was focused when it started. The floating panel shows the
 //! level, the live preview and Done; Escape cancels.
 
+mod cleanup;
+pub use cleanup::{
+    AI_SETTING, DEFAULT_PROMPT, DICTIONARY_SETTING, LLM_MODEL_SETTING, LLM_PROVIDER_SETTING,
+    PROMPT_SETTING,
+};
+pub use transcribe::STT_SETTING;
 pub mod controller;
 pub mod insertion;
 pub mod keys;
@@ -573,9 +579,9 @@ impl Dictation {
                 };
                 let providers = providers
                     .ok_or_else(|| failed("Speech-to-text is still starting. Try again."))?;
-                let request = Arc::new(transcribe::Request {
-                    preferences: crate::meeting::config::preferences(&providers.runtime).await?,
-                });
+                let request = Arc::new(transcribe::Request::new(
+                    crate::meeting::config::preferences(&providers.runtime).await?,
+                ));
                 let preview = match live_preview {
                     true => transcribe::preview(&providers, &request).await,
                     false => None,
@@ -830,6 +836,7 @@ impl Dictation {
         let request = started.request.clone();
         let services = self.services.clone();
         let providers = cx.try_global::<ProviderServices>().cloned();
+        let cleanup_providers = providers.clone();
         let task = self.services.runtime.spawn(async move {
             let stop_started = std::time::Instant::now();
             let recorded = services.recorder.stop(&owner).await?;
@@ -865,7 +872,16 @@ impl Dictation {
                 if cancellation.is_cancelled() {
                     return Ok(None);
                 }
-                let text = text.trim().to_owned();
+                let mut text = text.trim().to_owned();
+                if let Some(providers) = &cleanup_providers
+                    && let Some(cleaned) =
+                        cleanup::ai(providers, &request, &owner, &text, &cancellation).await
+                {
+                    text = transcribe::correct(&request, &cleaned);
+                }
+                if cancellation.is_cancelled() {
+                    return Ok(None);
+                }
                 if text.is_empty() {
                     return Err(failed("No speech detected. Please try again."));
                 }
@@ -1130,9 +1146,9 @@ impl crate::chat::voice::VoiceRecording for ChatRecording {
             }
             let recorded = services.recorder.stop(&owner).await?;
             let result = async {
-                let request = transcribe::Request {
-                    preferences: crate::meeting::config::preferences(&providers.runtime).await?,
-                };
+                let request = transcribe::Request::new(
+                    crate::meeting::config::preferences(&providers.runtime).await?,
+                );
                 transcribe::transcribe(
                     &providers,
                     &request,

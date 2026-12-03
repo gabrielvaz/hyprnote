@@ -147,99 +147,8 @@ pub fn overlay(
             let missed = note && state.missed_available(cx);
             let confirm = state.confirm_stop;
             let hovered = state.record_hovered;
-            let record_button = record.map(|control| {
-                use crate::workspace::RecordControl;
-                let red: Hsla = rgb(0xef4444).into();
-                let recording = control == RecordControl::Recording;
-                let finalizing = control == RecordControl::Finalizing;
-                let (toggle, hover) = (chat.clone(), chat.clone());
-                let session = match route {
-                    Route::Session(session) => Some(session.clone()),
-                    _ => None,
-                };
-                div()
-                    .id("chat-record")
-                    .a11y_button(match control {
-                        RecordControl::Record => "Start recording",
-                        RecordControl::Resume => "Resume recording",
-                        RecordControl::Recording => "Stop recording",
-                        RecordControl::Finalizing => "Finalizing transcript",
-                    })
-                    .h(height)
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(16.))
-                    .rounded(RADIUS_LG)
-                    .border_1()
-                    .border_color(if recording {
-                        red.opacity(0.45)
-                    } else {
-                        colors.border.opacity(0.7)
-                    })
-                    .bg(if recording && hovered {
-                        red.opacity(0.1)
-                    } else if dark(window) {
-                        colors.card
-                    } else {
-                        gpui::white()
-                    })
-                    .shadow(shadow_card(dark(window)))
-                    .text_sm()
-                    .line_height(px(20.))
-                    .font_weight(crate::ui::theme::MEDIUM)
-                    .text_color(if finalizing {
-                        colors.muted_foreground
-                    } else {
-                        colors.foreground
-                    })
-                    .when(!finalizing, |view| {
-                        view.cursor_pointer()
-                            .when(!recording, |view| {
-                                view.hover(|style| style.bg(colors.accent))
-                            })
-                            .on_hover(move |hovered: &bool, _, cx| {
-                                let hovered = *hovered;
-                                hover.update(cx, |chat, cx| chat.hover_record(hovered, cx))
-                            })
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                toggle.update(cx, |chat, cx| chat.toggle_record(cx))
-                            })
-                    })
-                    .map(|view| match control {
-                        RecordControl::Recording => {
-                            // The live waveform; hovering turns it into the stop square.
-                            let mark = if hovered {
-                                div()
-                                    .w(px(20.))
-                                    .h(px(16.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(icon("chat/SquareIcon.svg", 12., red))
-                                    .into_any_element()
-                            } else {
-                                record_wave(session, red).into_any_element()
-                            };
-                            view.child(mark).child("Stop")
-                        }
-                        RecordControl::Resume => {
-                            view.child(crate::workspace::record_dot()).child("Resume")
-                        }
-                        RecordControl::Record => {
-                            view.child(crate::workspace::record_mark()).child("Record")
-                        }
-                        RecordControl::Finalizing => view
-                            .child(spinner(
-                                "chat-record-finalizing",
-                                14.,
-                                colors.muted_foreground,
-                            ))
-                            .child("Finalizing"),
-                    })
-            });
+            let record_button = record
+                .map(|control| record_button(chat, route, control, height, hovered, window));
             let missed_chip = missed.then(|| {
                 let ask = chat.clone();
                 div()
@@ -447,6 +356,29 @@ pub fn overlay(
                     .into_any_element(),
             )
         }
+        // Unlocked fork: with the chat in the side panel the note still shows that it records.
+        ChatMode::RightPanelOpen if matches!(route, Route::Session(_)) => {
+            let state = chat.read(cx);
+            let control = state.record_control_with(workspace_record, cx)?;
+            let (confirm, hovered) = (state.confirm_stop, state.record_hovered);
+            let dialog = confirm.then(|| stop_dialog(chat, window));
+            Some(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .items_center()
+                    .px(px(12.))
+                    .pb(px(12.))
+                    .children(dialog)
+                    .child(
+                        record_button(chat, route, control, px(50.), hovered, window).occlude(),
+                    )
+                    .into_any_element(),
+            )
+        }
         _ => None,
     }
 }
@@ -574,6 +506,110 @@ fn animated_panel(
                 .bg(panel_background(window).opacity(1. - frame.content)),
         )
         .into_any_element()
+}
+
+/// Unlocked fork: the note's Record / Stop button, beside the "Ask anything" bar or alone
+/// under the note while the chat is in the side panel.
+fn record_button(
+    chat: &Entity<ChatView>,
+    route: &Route,
+    control: crate::workspace::RecordControl,
+    height: gpui::Pixels,
+    hovered: bool,
+    window: &Window,
+) -> Stateful<Div> {
+    use crate::workspace::RecordControl;
+    let colors = theme(window);
+        let red: Hsla = rgb(0xef4444).into();
+    let recording = control == RecordControl::Recording;
+    let finalizing = control == RecordControl::Finalizing;
+    let (toggle, hover) = (chat.clone(), chat.clone());
+    let session = match route {
+        Route::Session(session) => Some(session.clone()),
+        _ => None,
+    };
+    div()
+        .id("chat-record")
+        .a11y_button(match control {
+            RecordControl::Record => "Start recording",
+            RecordControl::Resume => "Resume recording",
+            RecordControl::Recording => "Stop recording",
+            RecordControl::Finalizing => "Finalizing transcript",
+        })
+        .h(height)
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(16.))
+        .rounded(RADIUS_LG)
+        .border_1()
+        .border_color(if recording {
+            red.opacity(0.45)
+        } else {
+            colors.border.opacity(0.7)
+        })
+        .bg(if recording && hovered {
+            red.opacity(0.1)
+        } else if dark(window) {
+            colors.card
+        } else {
+            gpui::white()
+        })
+        .shadow(shadow_card(dark(window)))
+        .text_sm()
+        .line_height(px(20.))
+        .font_weight(crate::ui::theme::MEDIUM)
+        .text_color(if finalizing {
+            colors.muted_foreground
+        } else {
+            colors.foreground
+        })
+        .when(!finalizing, |view| {
+            view.cursor_pointer()
+                .when(!recording, |view| {
+                    view.hover(|style| style.bg(colors.accent))
+                })
+                .on_hover(move |hovered: &bool, _, cx| {
+                    let hovered = *hovered;
+                    hover.update(cx, |chat, cx| chat.hover_record(hovered, cx))
+                })
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    toggle.update(cx, |chat, cx| chat.toggle_record(cx))
+                })
+        })
+        .map(|view| match control {
+            RecordControl::Recording => {
+                // The live waveform; hovering turns it into the stop square.
+                let mark = if hovered {
+                    div()
+                        .w(px(20.))
+                        .h(px(16.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon("chat/SquareIcon.svg", 12., red))
+                        .into_any_element()
+                } else {
+                    record_wave(session, red).into_any_element()
+                };
+                view.child(mark).child("Stop")
+            }
+            RecordControl::Resume => {
+                view.child(crate::workspace::record_dot()).child("Resume")
+            }
+            RecordControl::Record => {
+                view.child(crate::workspace::record_mark()).child("Record")
+            }
+            RecordControl::Finalizing => view
+                .child(spinner(
+                    "chat-record-finalizing",
+                    14.,
+                    colors.muted_foreground,
+                ))
+                .child("Finalizing"),
+        })
 }
 
 /// Unlocked fork: four bars on the record button, driven by the note's live audio level

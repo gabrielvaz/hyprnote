@@ -150,9 +150,9 @@ pub fn provider_transcriber(services: ProviderServices) -> Transcriber {
               -> BoxFuture<'static, Result<Transcription>> {
             let services = services.clone();
             Box::pin(async move {
-                let request = crate::dictation::transcribe::Request {
-                    preferences: config::preferences(&services.runtime).await?,
-                };
+                let request = crate::dictation::transcribe::Request::meeting(
+                    config::preferences(&services.runtime).await?,
+                );
                 let target = crate::dictation::transcribe::target(&services, &request).await?;
                 if let Some(replaced) = &target.replaced {
                     warn(replaced.clone());

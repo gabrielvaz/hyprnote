@@ -16,7 +16,7 @@ use super::{
     ai::{
         Message, Part, ProviderAdapter, ProviderEvent, ProviderResolver, Request, Role, Structured,
     },
-    config::{Connection, ProviderKind, ProviderServices, preferences},
+    config::{Connection, Preferences, ProviderKind, ProviderServices, preferences},
     model::{MAX_TEXT, failure},
 };
 
@@ -41,23 +41,22 @@ impl ProviderServices {
             let services = services.clone();
             Box::pin(async move {
                 let settings = preferences(&services.runtime).await?;
-                if settings.text("current_llm_provider") == "apple_foundation" {
-                    return Ok(
-                        Arc::new(super::foundation::FoundationModel) as Arc<dyn ProviderAdapter>
-                    );
-                }
-                let mut connection = services
-                    .connection(&settings, ProviderKind::Llm, false)
-                    .await?;
-                connection.api_key = super::subscription::resolve(
-                    &services,
-                    &connection.provider,
-                    connection.api_key,
-                )
-                .await?;
-                Ok(Arc::new(HttpProvider::new(connection)?) as Arc<dyn ProviderAdapter>)
+                services.llm(&settings).await
             })
         })
+    }
+
+    /// The language model `settings` choose.
+    pub async fn llm(&self, settings: &Preferences) -> Result<Arc<dyn ProviderAdapter>> {
+        if settings.text("current_llm_provider") == "apple_foundation" {
+            return Ok(Arc::new(super::foundation::FoundationModel) as Arc<dyn ProviderAdapter>);
+        }
+        let mut connection = self
+            .connection(settings, ProviderKind::Llm, false)
+            .await?;
+        connection.api_key =
+            super::subscription::resolve(self, &connection.provider, connection.api_key).await?;
+        Ok(Arc::new(HttpProvider::new(connection)?) as Arc<dyn ProviderAdapter>)
     }
 }
 
